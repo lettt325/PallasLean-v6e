@@ -1,0 +1,10 @@
+/.lake
+/.venv
+.pytest_cache/
+**/.docker_tpu_venv/
+validate/bundle.tgz
+validate/bundle/
+validate/aot_v6e_out/*/
+__pycache__/
+*.py[cod]
+.DS_Store

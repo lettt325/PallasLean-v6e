@@ -1,0 +1,199 @@
+{
+  "env": {
+    "jax": "0.12.0.1",
+    "device_count": 8,
+    "local_device_count": 8,
+    "devices": [
+      "TPU_0(process=0,(0,0,0,0))",
+      "TPU_1(process=0,(1,0,0,0))",
+      "TPU_2(process=0,(0,1,0,0))",
+      "TPU_3(process=0,(1,1,0,0))",
+      "TPU_4(process=0,(0,2,0,0))",
+      "TPU_5(process=0,(1,2,0,0))",
+      "TPU_6(process=0,(0,3,0,0))",
+      "TPU_7(process=0,(1,3,0,0))"
+    ],
+    "device_kind": "TPU v6 lite"
+  },
+  "mode": "isolated",
+  "interpret": false,
+  "exp_calibration": {
+    "ok": true,
+    "ue_max_rel": 3.854295857752479e-06,
+    "ue_in_ulps_2^-24": 64.66435413341861,
+    "etae_max_abs_below_normal": 1.1754548330268498e-38,
+    "ftz": true,
+    "exp0_exact": true,
+    "seconds": 12.72
+  },
+  "exp2_calibration": {
+    "ok": true,
+    "ue2_max_rel": 1.1084672947675516e-07,
+    "ue2_in_ulps_2^-24": 1.8596995233250884,
+    "etae2_max_abs_below_normal": 1.1752767983944809e-38,
+    "ftz": true,
+    "exp2_0_exact": true,
+    "seconds": 12.62
+  },
+  "div_calibration": {
+    "ok": true,
+    "recip_max_rel": 1.1359888669540443e-07,
+    "recip_in_ulps_2^-24": 1.9058730594483264,
+    "div_max_rel": 7.947279015127705e-08,
+    "div_in_ulps_2^-24": 1.3333321664906477,
+    "u_f32": 5.960464477539063e-08,
+    "seconds": 12.61
+  },
+  "rsqrt_calibration": {
+    "ok": true,
+    "rsqrt_max_rel": 7.891896152088575e-08,
+    "rsqrt_in_ulps_2^-24": 1.3240404639315888,
+    "u_f32": 5.960464477539063e-08,
+    "seconds": 12.72
+  },
+  "ftz_calibration": {
+    "ok": true,
+    "input_smallest_normal": 1.1754943508222875e-38,
+    "output_absmax": 0.0,
+    "subnormal_flushed_to_zero": true,
+    "expected_eta_f32": 1.1754943508222875e-38,
+    "within_eta": true,
+    "seconds": 12.83
+  },
+  "mxu_256x256_calibration": {
+    "ok": true,
+    "shape": [
+      256,
+      256
+    ],
+    "max_abs_err": 3.3974647521972656e-06,
+    "stree_err_bound": 0.0038910206650714725,
+    "within_stree_bound": true,
+    "seconds": 12.65
+  },
+  "kv_page_write_duplicates": {
+    "ok": true,
+    "block_means": {
+      "5": 3.0,
+      "7": 5.0,
+      "9": 4.0,
+      "0": 0.0
+    },
+    "expected_last_write_wins": {
+      "5": 3.0,
+      "7": 5.0,
+      "9": 4.0,
+      "0": 0.0
+    },
+    "matches": true,
+    "seconds": 12.64
+  },
+  "update_kv_cache_dma": {
+    "ok": true,
+    "max_abs_err": 0.0,
+    "exact_match": true,
+    "seconds": 12.53
+  },
+  "qk_norm_rope_bound": {
+    "ok": true,
+    "q_max_abs_err": 0.007771455415729989,
+    "k_max_abs_err": 0.00777669310718565,
+    "eps_bound": 0.007828536505085963,
+    "within_bound": true,
+    "seconds": 12.98
+  },
+  "flash_single_step_bound": {
+    "ok": true,
+    "uniform": {
+      "max_abs_err": 0.0006005944200082047
+    },
+    "peaked": {
+      "max_abs_err": 0.003930508755647155
+    },
+    "eps_bound": 0.008468251550567895,
+    "within_bound": true,
+    "seconds": 13.2
+  },
+  "flash_causal_multiblock_bound": {
+    "ok": true,
+    "max_abs_err": 0.002688685960195003,
+    "eps_bound": 0.004438359566607782,
+    "within_bound": true,
+    "seconds": 12.66
+  },
+  "exp2_online_softmax_bound": {
+    "ok": true,
+    "max_abs_err": 0.002688685960195003,
+    "lse2_max_abs_err": 1.0285768787809957e-06,
+    "eps_bound": 0.008359842743831579,
+    "within_bound": true,
+    "seconds": 12.93
+  },
+  "ragged_mqa_bound": {
+    "ok": true,
+    "max_abs_err": 0.0004528158522275269,
+    "eps_bound": 0.0006111707445914636,
+    "within_bound": true,
+    "seconds": 12.9
+  },
+  "gmm_with_existing_out_bound": {
+    "ok": true,
+    "max_abs_err": 1.6530975699424744e-07,
+    "eps_bound": 0.00012207077452446513,
+    "within_bound": true,
+    "seconds": 13.47
+  },
+  "multichip_pmap_pallas_ici": {
+    "ok": true,
+    "skipped": false,
+    "device_count": 8,
+    "cross_chip_output_max_diff": 0.0,
+    "cross_chip_lse_max_diff": 0.0,
+    "ici_psum_max_err": 0.0,
+    "deterministic_across_chips": true,
+    "ici_psum_exact": true,
+    "seconds": 12.62
+  },
+  "bug_flash_odd_block_q": {
+    "ok": true,
+    "row128_err_vs_spec": 1.9386671556211266,
+    "row128_err_vs_dropped_col128": 0.0,
+    "rows0_127_max_err": 6.661338147750939e-16,
+    "bug_reproduced": true,
+    "seconds": 13.16
+  },
+  "bug_gmm_no_existing_out": {
+    "ok": true,
+    "tile0_mean": 256.0,
+    "tile1_active_mean": 512.0,
+    "tile1_unmasked_tail_mean": 2.00390625,
+    "tile1_unmasked_tail_max": 2.00390625,
+    "with_existing_out_tail_max": 0.0,
+    "bug_reproduced": true,
+    "seconds": 13.41
+  },
+  "bug_gmm_quant_midrun_reset": {
+    "ok": true,
+    "expected": 266.0,
+    "got_mean": 10.0,
+    "got_min": 10.0,
+    "got_max": 10.0,
+    "b0_wiped_bug_reproduced": true,
+    "seconds": 13.37
+  },
+  "bug_flash_ab_oob": {
+    "ok": true,
+    "ran": false,
+    "hardware_bounds_check_halt": false,
+    "error": "JaxRuntimeError: INTERNAL: E0200: RuntimeUnexpectedCoreHalt: Program or fatal error occurred; computation may be invalid: (launch_id=2673319593)Assertion args: INTERNAL: Fatal error occurred during TPU execution. This indicates an infrastructure failure (hardware/network/power), a compiler bug, or a Pallas/Mosaic kernel bug. Please read https://openxla.org/xla/errors/error_0200 carefully for further details on how to triage and resolve this issue.\n\nDetailed error: Node 0 halted unexpectedly at tag:pc SparseCoreSequencer:0:0x5 (from SparseCoreSequencer:0:0x5): no debugging message found for this tag:pc. ; HLO module: jit_wrapped\n  0x0x0_SC0 SparseCoreTileExecuteCoreSequencer:6 halted at tag:pc SparseCoreTileExecuteCoreSequencer:0:0 (from SparseCoreTileExecuteCoreSequencer:0:0): no debugging",
+    "seconds": 18.92
+  },
+  "bug_ragged_negative_block": {
+    "ok": true,
+    "ran": false,
+    "hardware_bounds_check_halt": true,
+    "error": "JaxRuntimeError: INTERNAL: E0200: RuntimeUnexpectedCoreHalt: Core halted unexpectedly: (launch_id=3331857302)Assertion args: 0x00000000 0x00000000 0x00000000 INTERNAL: Fatal error occurred during TPU execution. This indicates an infrastructure failure (hardware/network/power), a compiler bug, or a Pallas/Mosaic kernel bug. Please read https://openxla.org/xla/errors/error_0200 carefully for further details on how to triage and resolve this issue.\n\nDetailed error: Node 0 halted unexpectedly at tag:pc TensorCoreSequencer:1:0xf0 (from TensorCoreSequencer:1:0x260): BoundsCheck 1 [deref of opnd#0] for dma.hbm_to_vmem\nhlo: v6e_ragged_mqa.1\n HLO: v6e_ragged_mqa.1; HLO computation: main.1; HLO module: jit_wrapped\n=== Source Location Trace: === \nlearning/45eac/tpu/runtime/hal/internal/tpu_program_te",
+    "seconds": 12.58
+  },
+  "total_seconds": 274.92
+}

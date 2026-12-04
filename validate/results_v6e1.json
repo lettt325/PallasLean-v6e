@@ -1,0 +1,80 @@
+{
+  "hostname": "tpu-v6e-mock-example",
+  "versions": {
+    "jax": "0.12.0.1",
+    "jaxlib": "0.12.0.1",
+    "libtpu": "0.0.50",
+    "numpy": "2.5.4"
+  },
+  "device_count": 1,
+  "device_kind": "TPU v6 lite",
+  "devices": [
+    "TPU_0(process=0,(0,0,0,0))"
+  ],
+  "tpu_info": {
+    "chip_version": "v6e",
+    "generation": 6,
+    "num_cores": 1,
+    "num_lanes": 128,
+    "num_sublanes": 8,
+    "mxu_column_size": 256,
+    "num_mxus": 2,
+    "num_accumulators": 0,
+    "vmem_capacity_bytes": 134217728,
+    "smem_capacity_bytes": 1048576,
+    "hbm_capacity_bytes": 34400000000
+  },
+  "checks": {
+    "exp_calibration": {
+      "ok": true,
+      "ue_max_rel": 3.854295857752479e-06,
+      "ue_in_ulps_2^-24": 64.66435413341861,
+      "etae_max_abs_below_normal": 1.1754548330268498e-38,
+      "ftz": true,
+      "exp0_exact": true
+    },
+    "exp2_calibration": {
+      "ok": true,
+      "ue2_max_rel": 1.1084672947675516e-07,
+      "ue2_in_ulps_2^-24": 1.8596995233250884,
+      "etae2_max_abs_below_normal": 1.1752767983944809e-38,
+      "ftz": true,
+      "exp2_0_exact": true
+    },
+    "div_calibration": {
+      "ok": true,
+      "recip_max_rel": 1.1359888669540443e-07,
+      "recip_in_ulps_2^-24": 1.9058730594483264,
+      "div_max_rel": 7.947279330923936e-08,
+      "div_in_ulps_2^-24": 1.3333322194724635,
+      "u_f32": 5.960464477539063e-08
+    },
+    "rsqrt_calibration": {
+      "ok": true,
+      "rsqrt_max_rel": 7.910980057025123e-08,
+      "rsqrt_in_ulps_2^-24": 1.3272422118840281
+    },
+    "mxu_bf16_256_check": {
+      "ok": true,
+      "max_abs_err": 4.217028617858887e-06,
+      "stree_bound": 0.003891020665093947
+    },
+    "pipeline_scatter_check": {
+      "ok": true,
+      "got": {
+        "5": 3.0,
+        "7": 5.0,
+        "9": 4.0,
+        "0": 0.0
+      },
+      "expected": {
+        "5": 3.0,
+        "7": 5.0,
+        "9": 4.0,
+        "0": 0.0
+      }
+    }
+  },
+  "elapsed_seconds": 2.25,
+  "all_ok": true
+}
