@@ -74,4 +74,15 @@ theorem gmm_quant_midrun_reset_loses_prior_block (existing_out b0 b1 : ℝ) (hb0
   apply hb0
   linarith
 
+/-- **Quantized GMM multi-block accumulation closed form.**
+Starting from `existing_out` and adding `Q` scaled quantization-block dot products
+yields `existing_out + ∑ q ∈ range Q, blockScale q * gmmAcc (tileProd q) K`. -/
+theorem gmm_quant_blocks_closed (existing_out : ℝ) (blockScale : ℕ → ℝ)
+    (tileProd : ℕ → ℕ → ℝ) (Q K : ℕ) :
+    linRec (fun _ => (1 : ℝ))
+      (fun q => blockScale q * gmmAcc (tileProd q) K) existing_out Q =
+      existing_out + ∑ q ∈ range Q, blockScale q * ∑ k ∈ range K, tileProd q k := by
+  rw [linRec_closed]
+  simp only [prod_const_one, one_mul, gmmAcc_closed]
+
 end PallasLean.GroupedMM

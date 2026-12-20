@@ -3,8 +3,10 @@
 so that a hardware BoundsCheck core halt in one bug cannot poison subsequent tests."""
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import types
@@ -24,7 +26,18 @@ def load(name: str, path: str):
 def stub(name: str, **attrs):
     parts = name.split(".")
     for i in range(1, len(parts) + 1):
-        sys.modules.setdefault(".".join(parts[:i]), types.ModuleType(".".join(parts[:i])))
+        full = ".".join(parts[:i])
+        mod = sys.modules.get(full)
+        if mod is None:
+            mod = types.ModuleType(full)
+            if i < len(parts):
+                mod.__path__ = []
+            sys.modules[full] = mod
+        elif i < len(parts) and not hasattr(mod, "__path__"):
+            mod.__path__ = []
+        if i > 1:
+            parent = sys.modules[".".join(parts[: i - 1])]
+            setattr(parent, parts[i - 1], mod)
     for k, v in attrs.items():
         setattr(sys.modules[name], k, v)
 
@@ -110,7 +123,9 @@ def run_one(which: str, src: str):
 
     if which == "bug5_sglang_jax_gmm_quant_midrun_reset":
         c = load("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.common", f"{src}/sgl_jax/common.py")
-        stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=c)
+        tbs_path = f"{src}/sgl_jax/tuned_block_sizes.py"
+        tbs = load("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.tuned_block_sizes", tbs_path) if os.path.exists(tbs_path) else None
+        stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=c, tuned_block_sizes=tbs)
         sj = load("sj", f"{src}/sgl_jax/gmm.py")
         M, K, N, G = 256, 512, 256, 4
         lhs_np = np.zeros((M, K), np.float32)
@@ -119,7 +134,7 @@ def run_one(which: str, src: str):
             sj.gmm(
                 jnp.asarray(lhs_np, jnp.bfloat16),
                 jnp.ones((G, N, K), jnp.bfloat16),
-                jnp.array([64, 64, 64, 64], jnp.int32),
+                jnp.array([128, 128, 0, 0], jnp.int32),
                 rhs_scale=jnp.ones((G, 2, 1, N), jnp.float32),
                 existing_out=jnp.full((M, N), 10.0, jnp.float32),
                 tiling=(128, 128, 128),
@@ -137,7 +152,9 @@ def run_one(which: str, src: str):
 
     if which == "bug6_sglang_jax_gmm_alias_crash":
         c = load("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.common", f"{src}/sgl_jax/common.py")
-        stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=c)
+        tbs_path = f"{src}/sgl_jax/tuned_block_sizes.py"
+        tbs = load("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.tuned_block_sizes", tbs_path) if os.path.exists(tbs_path) else None
+        stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=c, tuned_block_sizes=tbs)
         sj = load("sj", f"{src}/sgl_jax/gmm.py")
         M, K, N, G = 256, 256, 256, 4
         try:
@@ -197,8 +214,14 @@ def run_one(which: str, src: str):
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--one":
-        print(json.dumps(run_one(sys.argv[2], "/tmp/tpu_logs/tl/src")))
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--src", default="/tmp/tpu_logs/tl/src", help="Source directory containing external kernel files")
+    ap.add_argument("--out", default="/tmp/tpu_logs/tl/isolated_repro_results.json", help="Output JSON results path")
+    ap.add_argument("--one", default=None, help=argparse.SUPPRESS)
+    args = ap.parse_args()
+
+    if args.one is not None:
+        print(json.dumps(run_one(args.one, args.src)))
         return
 
     tests = [
@@ -212,13 +235,15 @@ def main():
     ]
     out = {}
     for t in tests:
-        p = subprocess.run([sys.executable, __file__, "--one", t], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, __file__, "--src", args.src, "--one", t], capture_output=True, text=True)
         try:
             out[t] = json.loads(p.stdout.strip().splitlines()[-1])
         except Exception:
             out[t] = {"rc": p.returncode, "stdout": p.stdout[-400:], "stderr": p.stderr[-600:]}
         print(t, json.dumps(out[t]), flush=True)
-    Path("/tmp/tpu_logs/tl/isolated_repro_results.json").write_text(json.dumps(out, indent=2) + "\n")
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(out, indent=2) + "\n")
 
 
 if __name__ == "__main__":

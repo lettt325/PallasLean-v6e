@@ -99,7 +99,7 @@ def run_one(
             res = check_kernel(
                 mdl,
                 req,
-                fn_args=(fn, args) if idx == 0 else None,
+                fn_args=(fn, args),
                 target=arch.key,
                 scoped_vmem_bytes=scoped_vmem_bytes,
             )
@@ -125,13 +125,23 @@ def run_one(
             })
         entry["seconds"] = round(time.monotonic() - t0, 2)
         report.append(entry)
-        sk = entry["subkernels"][0]
-        tag = f"FAILED({len(sk['failed'])})" if sk["failed"] else ("WARN" if sk["warns"] else "PROVED")
-        print(f"[{repo}] {label}: {tag} {sk['counts']} ({entry['seconds']}s)", flush=True)
-        for f in sk["failed"]:
-            print(f"    FAILED {f['name']}: {f['detail']} | cex={f['cex']}", flush=True)
-        for w in sk["warns"]:
-            print(f"    WARN   {w['name']}: {w['detail']}", flush=True)
+        agg_counts: dict[str, int] = {}
+        agg_failed: list[dict] = []
+        agg_warns: list[dict] = []
+        for sk in entry["subkernels"]:
+            for st, cnt in sk["counts"].items():
+                agg_counts[st] = agg_counts.get(st, 0) + cnt
+            agg_failed.extend({**f, "subkernel": sk["name"]} for f in sk["failed"])
+            agg_warns.extend({**w, "subkernel": sk["name"]} for w in sk["warns"])
+        entry["counts"] = agg_counts
+        entry["failed"] = agg_failed
+        entry["warns"] = agg_warns
+        tag = f"FAILED({len(agg_failed)})" if agg_failed else ("WARN" if agg_warns else "PROVED")
+        print(f"[{repo}] {label}: {tag} {agg_counts} ({len(entry['subkernels'])} subkernels, {entry['seconds']}s)", flush=True)
+        for f in agg_failed:
+            print(f"    FAILED [{f['subkernel']}] {f['name']}: {f['detail']} | cex={f['cex']}", flush=True)
+        for w in agg_warns:
+            print(f"    WARN   [{w['subkernel']}] {w['name']}: {w['detail']}", flush=True)
     except Exception as e:
         entry = {"repo": repo, "kernel": label, "target": arch.key, "ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
         report.append(entry)
@@ -222,7 +232,7 @@ def main():
             ctx.pf_values(1, lambda i, v: z3.And(0 <= v, v < G)),
             ctx.pf_values(2, lambda i, v: z3.And(0 <= v, v < m_tiles)),
             z3.And(*[ctx.pf[2][i] <= ctx.pf[2][i + 1] for i in range(max_tiles - 1)]),
-            ctx.pf[2][0] == 0, ctx.pf[2][1] == 1, ctx.G[1] == m_tiles,
+            z3.And(0 <= ctx.G[1], ctx.G[1] <= max_tiles),
             ctx.pf_values(3, lambda i, v: v == 0),
         )
 

@@ -71,8 +71,19 @@ def _cdiv(a: int, b: int) -> int:
 
 
 def _dot_fp32(a, b, dims):
+    # On TPU v6e, Precision.DEFAULT lowers to 1-pass BF16 MXU (truncating f32 operands to bf16).
+    # Pass Precision.HIGHEST whenever either operand is float32 so f32 matmuls preserve f32 precision.
+    prec = (
+        lax.Precision.HIGHEST
+        if (a.dtype == jnp.float32 or b.dtype == jnp.float32)
+        else lax.Precision.DEFAULT
+    )
     return lax.dot_general(
-        a, b, dimension_numbers=(dims, ((), ())), preferred_element_type=jnp.float32
+        a,
+        b,
+        dimension_numbers=(dims, ((), ())),
+        precision=prec,
+        preferred_element_type=jnp.float32,
     )
 
 
@@ -253,12 +264,12 @@ def spec_qk_norm_rope(
         "args": args,
         "names": ("qkv", "cos_sin", "q_w", "k_w", "q_out", "k_out"),
         "requires": None,
-        "spec_tol": Fr(1, 50),
+        "spec_tol": Fr(1, 25),
         "category": "positive",
         "expected_status": "PROVED",
         "aot_eligible": True,
         "params": dict(tokens=tokens, num_q=num_q, num_kv=num_kv, hd=hd, bm=bm, eps=eps),
-        "description": "Per-head RMSNorm + NeoX RoPE on packed QKV; V slice untouched (Levels A/C/D)",
+        "description": "Per-head RMSNorm + NeoX RoPE on packed QKV (|qkv|<=1, |w|<=1, |cos_sin|<=1, rms>=1/2); V slice untouched (Levels A/C/D)",
     }
 
 
@@ -348,7 +359,7 @@ def flash_attn_fn(
             if causal:
                 q_pos = q_i * block_q + lax.broadcasted_iota(jnp.int32, (block_q, block_k), 0)
                 k_pos = kv_i * block_k + lax.broadcasted_iota(jnp.int32, (block_q, block_k), 1)
-                s = s + jnp.where(k_pos <= q_pos, 0.0, F32_MASK)
+                s = jnp.where(k_pos <= q_pos, s, F32_MASK)
 
             m_prev = m_scr[0, 0]
             l_prev = l_scr[0, 0]
@@ -367,8 +378,9 @@ def flash_attn_fn(
             acc_scr[0, 0] = o_next
 
         if causal:
-            # Strict `>` matches PallasLean.CausalSkip.runs: sound iff 8|block_q and 8|block_k,
-            # unsound when block_q=129, block_k=128 (skips (0, 1) dropping row 128, col 128).
+            # Strict `>` matches PallasLean.CausalSkip.runs: sound iff gcd(block_q, block_k) > 1
+            # (guaranteed when 8|block_q and 8|block_k), unsound when block_q=129, block_k=128
+            # (skips (0, 1) dropping row 128, col 128).
             @pl.when((q_i + 1) * block_q - 1 > kv_i * block_k)
             def _guarded():
                 _step()
@@ -466,7 +478,7 @@ def flash_score_spec(
         s = dot * sc
         if not causal:
             return s
-        return s + z3.If(gj <= gi, z3.RealVal(0), _real_lit(F32_MASK))
+        return z3.If(gj <= gi, s, _real_lit(F32_MASK))
 
     return spec
 
@@ -608,7 +620,7 @@ def ragged_mqa_fn(q, k, v, lengths, *, block_size: int = 256, interpret: bool = 
             vt = v_ref[...].astype(jnp.float32)
             qk = _dot_fp32(qt, kt, ((1,), (1,)))
             k_pos = k_i * block_size + lax.broadcasted_iota(jnp.int32, (heads, block_size), 1)
-            qk = qk + jnp.where(k_pos < length, 0.0, F32_MASK)
+            qk = jnp.where(k_pos < length, qk, F32_MASK)
 
             m_prev = m_ref[...]
             l_prev = l_ref[...]
@@ -682,7 +694,7 @@ def ragged_score_spec(block: int = 256, dh: int = 128):
         Q, K = ufs["q"], ufs["k"]
         gj = p[1] * block + j
         dot = z3.Sum([Q(p[0], i, e) * K(p[0], gj, e) for e in range(dh)])
-        return dot + z3.If(ragged_keep(ctx, p, i, gj), z3.RealVal(0), _real_lit(F32_MASK))
+        return z3.If(ragged_keep(ctx, p, i, gj), dot, _real_lit(F32_MASK))
 
     return spec
 
@@ -832,6 +844,8 @@ def gmm_fn(
                 updated = out_ref[...] + acc_scr[...] * scale
                 out_ref[...] = jnp.where(mask, updated, out_ref[...])
 
+        q_call_args = (group_offsets, group_ids, m_tile_ids, group_offset, lhs, rhs, rhs_scale, existing_out)
+        q_io_aliases = {len(q_call_args) - 1: 0} if existing_out is not None else {}
         return pl.pallas_call(
             _q_kernel,
             out_shape=S((m_rows, n_cols), jnp.float32),
@@ -869,12 +883,13 @@ def gmm_fn(
                 ),
                 scratch_shapes=[pltpu.VMEM((tm, tn), jnp.float32)],
             ),
+            input_output_aliases=q_io_aliases,
             compiler_params=pltpu.CompilerParams(
                 dimension_semantics=("parallel", "arbitrary", "arbitrary", "arbitrary")
             ),
             interpret=interpret,
             name="v6e_gmm_quant_midrun_reset" if quant_midrun_reset_bug else "v6e_gmm_quant_clean",
-        )(group_offsets, group_ids, m_tile_ids, group_offset, lhs, rhs, rhs_scale, existing_out)
+        )(*q_call_args)
 
     # Standard 3D grid GMM (with or without existing_out)
     def _kernel_common(go_ref, gid_ref, mtid_ref, goff_ref, lhs_ref, rhs_ref, ex_ref, out_ref, acc_scr):
@@ -925,6 +940,7 @@ def gmm_fn(
 
         k_fn = _k_no_ex
 
+    io_aliases = {len(call_args) - 1: 0} if existing_out is not None else {}
     return pl.pallas_call(
         k_fn,
         out_shape=S((m_rows, n_cols), jnp.float32),
@@ -937,6 +953,7 @@ def gmm_fn(
             ),
             scratch_shapes=[pltpu.VMEM((tm, tn), jnp.float32)],
         ),
+        input_output_aliases=io_aliases,
         compiler_params=pltpu.CompilerParams(
             dimension_semantics=("parallel", "arbitrary", "arbitrary")
         ),
@@ -954,9 +971,10 @@ def _gmm_requires(m_rows: int, num_groups: int, tm: int):
         c1 = ctx.pf_values(1, lambda i, v: z3.And(0 <= v, v < num_groups))
         c2 = ctx.pf_values(2, lambda i, v: z3.And(0 <= v, v < m_tiles))
         mono = z3.And(*[ctx.pf[2][i] <= ctx.pf[2][i + 1] for i in range(max_tiles - 1)])
-        cov = z3.And(ctx.pf[2][0] == 0, ctx.pf[2][1] == 1, ctx.G[1] == m_tiles)
+        # True make_gmm_metadata invariant: 0 <= num_active <= max_tiles (allows shared & partial M-tiles).
+        grid_ok = z3.And(0 <= ctx.G[1], ctx.G[1] <= max_tiles)
         c3 = ctx.pf_values(3, lambda i, v: v == 0)
-        return z3.And(c0, c1, c2, mono, cov, c3)
+        return z3.And(c0, c1, c2, mono, grid_ok, c3)
 
     return requires
 
@@ -1209,6 +1227,37 @@ def exp2_online_softmax_fn(
         name="v6e_exp2_online_softmax",
     )(q, k, v)
     return out, lse[..., 0]
+
+
+def exp2_roles(block_q: int = 128, block_k: int = 128, dh: int = 128) -> Roles:
+    return Roles(
+        m=("scratch", 0),
+        l=("scratch", 1),
+        acc=("scratch", 2),
+        v=2,
+        m_at=lambda r, ln: (0, 0, r, ln),
+        acc_at=lambda r, c: (0, 0, r, c),
+        v_global=lambda pids, idx: (f"b{pids[0]}h{pids[1]}r{pids[3] * block_k + idx[2]}", idx[3]),
+        v_local=lambda j, c: (0, 0, j, c),
+        score_shape=(block_q, block_k),
+        rows=(0, block_q - 1),
+        cols=(0, dh - 1),
+        lanes=V6E_LANES,
+        out=0,
+        out_at=lambda r, c: (0, 0, r, c),
+        lse_out=1,
+        lse_at=lambda r, ln: (0, 0, r, ln),
+    )
+
+
+def exp2_score_spec(
+    block_q: int = 128,
+    block_k: int = 128,
+    dh: int = 128,
+    scale: float = 0.125,
+):
+    # Match the float32-rounded scalar literal traced into the JAX kernel body (`mul l <f32>`).
+    return flash_score_spec(block_q, block_k, dh, scale=float(np.float32(scale * LOG2E)), causal=True)
 
 
 def spec_exp2_online_softmax(

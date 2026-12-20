@@ -13,18 +13,18 @@ It is **100% portable and self-contained**: zero external sibling repositories (
 | Hardware Property | TPU v6e (Trillium, default `--target v6e`) | TPU v7x (`--target v7x`, reference) | Formalized In |
 |---|---|---|---|
 | **Chip Version / Gen** | `ChipVersion.TPU_V6E` (Gen 6) | `ChipVersion.TPU_7X` (Gen 7) | `tpuverify.arch.TPU_V6E` / `PallasLean/Spec.lean` |
-| **VREG Geometry** | $8 \times 128$ (sublane $\times$ lane) | $8 \times 128$ (sublane $\times$ lane) | `PallasLean/CausalSkip.lean` (`8 \| bq, 8 \| bk`) |
+| **VREG Geometry** | $8 \times 128$ (sublane $\times$ lane) | $8 \times 128$ (sublane $\times$ lane) | `PallasLean/CausalSkip.lean` (`gcd(bq, bk) > 1`) |
 | **MXUs per TensorCore** | Dual $256 \times 256$ BF16/FP8/INT8 | Dual $256 \times 256$ BF16/FP8 | `STree.err_bound` (`PallasLean/Rounding.lean`) |
 | **Dedicated Accumulators** | **0** (`v6e-no-accumulator` enforced) | **128** | `tpuverify.obligations` + `tpuverify.mosaic` |
 | **Physical VMEM** | **128 MiB** (`134,217,728 B`) | **64 MiB** (`67,108,864 B`) | `PallasLean.fitsV6eMemory` / `fitsV7xMemory` |
 | **Default XLA Scoped VMEM** | **64 MiB** (`--xla_tpu_scoped_vmem_limit_kib=65536`; raisable to 96–112 MiB on v6e) | **64 MiB** | `PallasLean.fitsV6eScopedMemory` |
-| **SMEM / HBM per Chip** | **1 MiB** SMEM / **32 GiB** HBM2e | **1 MiB** SMEM / **96 GiB** HBM | `tpuverify.arch` |
+| **SMEM / HBM** | **1 MiB** SMEM / **32 GiB** HBM2e per chip | **1 MiB** SMEM / **96 GiB** HBM per TensorCore (**192 GiB** per 2-TC chip) | `tpuverify.arch` |
 | **EUP & FTZ Arithmetic** | `exp`, `exp2` (`LOG2E`), `rsqrt`, reciprocal `div`, subnormal FTZ ($\eta = 2^{-126}$) | `exp`, `rsqrt`, `div`, subnormal FTZ ($\eta = 2^{-126}$) | `ExpModel`, `Exp2Model`, `DivModel` (`Rounding.lean`) |
 | **Offline AOT Topology** | `v6e=1x1` (1-chip) or `v6e:2x4` (`v6e-8`) | `tpu7x:2x2x1` | `validate/aot_compile_v6e.py` |
 
 Why TPU Pallas verification differs from GPU PTX:
 * **Pallas Output-Buffer No-Reload Rule (`PallasLean/Pipeline.lean`)**: Pallas never reloads an output block from HBM into VMEM on block-index change—it only flushes VMEM $\to$ HBM. Reading `out[...]` before initializing it at run start, resetting it mid-run, or revisiting a block non-contiguously silently corrupts output with stale VMEM contents.
-* **Sublane Geometry & Causal Skipping (`PallasLean/CausalSkip.lean`)**: Strict causal tile skipping `(r+1)*bq - 1 > c*bk` is sound *iff* $8 \mid b_q$ and $8 \mid b_k$; non-8-multiple block sizes (e.g. `block_q=129, block_k=128`) silently drop diagonal entries.
+* **Sublane Geometry & Causal Skipping (`PallasLean/CausalSkip.lean`)**: Strict causal tile skipping `(r+1)*bq - 1 > c*bk` is sound *iff* $\gcd(b_q, b_k) > 1$ (guaranteed when $8 \mid b_q$ and $8 \mid b_k$); coprime block sizes (e.g. `block_q=129, block_k=128`) silently drop diagonal entries.
 * **Scoped vs. Physical VMEM (`PallasLean/Spec.lean`)**: On TPU v6e, an 80 MiB kernel fits 128 MiB physical VMEM (`fitsV6eMemory`), fails XLA's default 64 MiB scoped limit (`CompileTimeScopedVmemOom` / `E1001`), and compiles cleanly once `--xla_tpu_scoped_vmem_limit_kib=98304` (96 MiB) is set (`fitsV6eScopedMemory`).
 
 ---

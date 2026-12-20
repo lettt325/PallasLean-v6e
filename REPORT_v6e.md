@@ -1,10 +1,10 @@
 # PallasLean-v6e Verification Report (Target: TPU v6e (TPU v6e))
 
-Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VMEM limit `64 MiB` (physical `128 MiB`, SMEM `1024 KiB`, accumulators `0`), 30.9 s total.
+Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VMEM limit `64 MiB` (physical `128 MiB`, SMEM `1024 KiB`, accumulators `0`), 56.9 s total.
 
-- **Obligation counts**: `{"PROVED": 265, "N/A": 13, "WARN": 1, "FAILED": 7}`
-- **Lean 4 certificate check** (`PallasLean/Certificates.lean`): **PROVED** (2.6 s)
-- **Level D hardware model**: `ue=7.71e-06`, `ue2=2.22e-07`, `u_div=2.27e-07` (TPU-measured (results_v6e.json, TPU v6 lite))
+- **Obligation counts**: `{"PROVED": 274, "N/A": 15, "WARN": 1, "FAILED": 8}`
+- **Lean 4 certificate check** (`PallasLean/Certificates.lean`): **PROVED** (11.3 s)
+- **Level D hardware model**: `ue=7.71e-06`, `ue2=2.22e-07`, `u_div=3.05e-07`, `rsqrt_u=1.58e-07` (TPU-measured (results_v6e.json, TPU v6 lite))
 
 ## Mosaic MLIR Memory & Hardware Profile
 
@@ -12,18 +12,18 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 |---|---|---:|---:|---|---|---:|---|---:|
 | `v6e.kv_page_write` | `@v6e_kv_page_write` | 128.0 | 64 MiB | YES | YES | 64 | no | 0 |
 | `v6e.kv_page_write[unused_input_warn]` | `@v6e_kv_page_write_warn` | 192.0 | 64 MiB | YES | YES | 64 | no | 0 |
-| `v6e.qk_norm_rope` | `@v6e_qk_norm_rope` | 832.5 | 64 MiB | YES | YES | 0 | no | 0 |
-| `v6e.flash_attn[single-step]` | `@v6e_flash_attn_single_step` | 1152.0 | 64 MiB | YES | YES | 0 | no | 0 |
-| `v6e.flash_attn[causal,multi-block]` | `@v6e_flash_attn_bq128` | 448.0 | 64 MiB | YES | YES | 0 | no | 0 |
-| `v6e.flash_attn[causal,odd_block_q=129]` | `@v6e_flash_attn_bq129` | 450.5 | 64 MiB | YES | YES | 0 | no | 0 |
-| `v6e.flash_attn[causal,ab_oob]` | `@v6e_flash_attn_ab_oob` | 576.0 | 64 MiB | YES | YES | 0 | no | 0 |
+| `v6e.qk_norm_rope` | `@v6e_qk_norm_rope` | 833.0 | 64 MiB | YES | YES | 0 | no | 2 |
+| `v6e.flash_attn[single-step]` | `@v6e_flash_attn_single_step` | 1152.0 | 64 MiB | YES | YES | 0 | no | 2 |
+| `v6e.flash_attn[causal,multi-block]` | `@v6e_flash_attn_bq128` | 448.0 | 64 MiB | YES | YES | 0 | no | 1 |
+| `v6e.flash_attn[causal,odd_block_q=129]` | `@v6e_flash_attn_bq129` | 468.0 | 64 MiB | YES | YES | 0 | no | 1 |
+| `v6e.flash_attn[causal,ab_oob]` | `@v6e_flash_attn_ab_oob` | 576.0 | 64 MiB | YES | YES | 0 | no | 1 |
 | `v6e.ragged_mqa[requires_len>=256]` | `@v6e_ragged_mqa` | 288.0 | 64 MiB | YES | YES | 32 | no | 0 |
 | `v6e.ragged_mqa[weak_requires_len>=0]` | `@v6e_ragged_mqa` | 288.0 | 64 MiB | YES | YES | 32 | no | 0 |
 | `v6e.gmm[with_existing_out]` | `@v6e_gmm_with_existing_out` | 448.0 | 64 MiB | YES | YES | 64 | no | 0 |
 | `v6e.gmm[no_existing_out]` | `@v6e_gmm_no_existing_out` | 320.0 | 64 MiB | YES | YES | 64 | no | 0 |
-| `v6e.gmm[quant_midrun_reset]` | `@v6e_gmm_quant_midrun_reset` | 449.0 | 64 MiB | YES | YES | 64 | no | 0 |
+| `v6e.gmm[quant_midrun_reset]` | `@v6e_gmm_quant_midrun_reset` | 456.0 | 64 MiB | YES | YES | 64 | no | 0 |
 | `v6e.update_kv_cache_dma` | `@v6e_update_kv_cache_dma` | 32.0 | 64 MiB | YES | YES | 32 | no | 0 |
-| `v6e.exp2_online_softmax` | `@v6e_exp2_online_softmax` | 576.0 | 64 MiB | YES | YES | 0 | no | 0 |
+| `v6e.exp2_online_softmax` | `@v6e_exp2_online_softmax` | 576.0 | 64 MiB | YES | YES | 0 | no | 2 |
 | `v6e.vmem_overflow_guard` | `@v6e_vmem_overflow_guard` | 81920.0 | 64 MiB | NO | YES | 0 | no | 0 |
 | `v6e.vmem_overflow_guard[scoped=96MiB]` | `@v6e_vmem_overflow_guard` | 81920.0 | 96 MiB | YES | YES | 0 | no | 0 |
 
@@ -31,12 +31,12 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 
 | kernel | requires | f32->bf16 casts | eps (abs) | spec_tol | status |
 |---|---|---|---:|---:|---|
-| `v6e.flash_attn[single-step]` | \|q\|,\|k\|,\|v\|<=1, kv=1024, d=128, scale=1/8 | `[[128, 1024], [128, 128]]` | 0.008483 | 0.01 | **PROVED** |
-| `v6e.flash_attn[causal,multi-block]` | \|q\|,\|k\|,\|v\|<=1, kv=512 (4x128), d=128, scale=1/8 | `[[128, 128]]` | 0.004511 | 0.01 | **PROVED** |
-| `v6e.ragged_mqa[requires_len>=256]` | \|q\|<=1/8, \|k\|,\|v\|<=1, T=4096 (16x256), d=128 | `[]` | 0.0008573 | 0.001 | **PROVED** |
-| `v6e.qk_norm_rope` | \|qkv\|<=1, \|w\|<=1, rms>=1, hd=128 | `[[128, 512], [128, 256]]` | 0.007829 | 0.02 | **PROVED** |
+| `v6e.flash_attn[single-step]` | \|q\|,\|k\|,\|v\|<=1, kv=1024, d=128, scale=1/8 | `[[128, 1024], [128, 128]]` | 0.008463 | 0.01 | **PROVED** |
+| `v6e.flash_attn[causal,multi-block]` | \|q\|,\|k\|,\|v\|<=1, kv=512 (4x128), d=128, scale=1/8 | `[[128, 128]]` | 0.004512 | 0.01 | **PROVED** |
+| `v6e.ragged_mqa[requires_len>=256]` | \|q\|<=1/8, \|k\|,\|v\|<=1, T=4096 (16x256), d=128 | `[]` | 0.000867 | 0.001 | **PROVED** |
+| `v6e.qk_norm_rope` | \|qkv\|<=1, \|w\|<=1, \|cos_sin\|<=1, rms>=1/2, hd=128 | `[[128, 512], [128, 256]]` | 0.03137 | 0.04 | **PROVED** |
 | `v6e.gmm[with_existing_out]` | \|lhs\|<=1, \|rhs\|<=1/16, K=256 (2x128), acc=f32 | `[]` | 0.0001221 | 0.0002 | **PROVED** |
-| `v6e.exp2_online_softmax` | \|q\|,\|k\|,\|v\|<=1, kv=512 (4x128), d=128, scale=1/8, exp2+LOG2E+bf16 PV | `[[128, 128], [128, 128]]` | 0.008358 | 0.02 | **PROVED** |
+| `v6e.exp2_online_softmax` | \|q\|,\|k\|,\|v\|<=1, kv=512 (4x128), d=128, scale=1/8, exp2+LOG2E+bf16 PV | `[[128, 128], [128, 128]]` | 0.008355 | 0.02 | **PROVED** |
 
 ## Level A & Level C Per-Kernel Obligations
 
@@ -91,9 +91,9 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `coverage[k_out]` |  |
 | **PROVED** | `termination` | bounded grid [4] |
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_qk_norm_rope (math.rsqrt=6, arith.extf=4, arith.truncf=2, vector.load=6, tpu.vector_store=2) |
-| **PROVED** | `v6e-vmem-budget` | VMEM 832.5 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
+| **PROVED** | `v6e-vmem-budget` | VMEM 833.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
-| **PROVED** | `C:rmsnorm-rope-exact` | q_out and k_out match RMSNorm + NeoX RoPE spec; V cols >= 768 untouched (Lean RoPERMSNorm) |
+| **PROVED** | `C:rmsnorm-rope-exact` | all 4 Q heads, 2 K heads, 128 rows, 64 RoPE pairs match exact RMSNorm+RoPE; V cols >= 768 untouched (Lean RoPERMSNorm) |
 
 ### `v6e.flash_attn[single-step]`
 
@@ -110,6 +110,8 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_flash_attn_single_step (tpu.matmul=2, math.exp=1, arith.truncf=2, vector.load=4, tpu.vector_store=1) |
 | **PROVED** | `v6e-vmem-budget` | VMEM 1152.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
+| **PROVED** | `C:single-step-scores` | C:score[t=0]=PROVED |
+| **PROVED** | `C:single-step-softmax` | exact softmax(S - max(S)) @ V across all 128x128 elements |
 
 ### `v6e.flash_attn[causal,multi-block]`
 
@@ -133,9 +135,9 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_flash_attn_bq128 (tpu.matmul=2, math.exp=2, arith.extf=1, arith.truncf=1, vector.load=14, tpu.vector_store=7, scf.if=3) |
 | **PROVED** | `v6e-vmem-budget` | VMEM 448.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
-| **PROVED** | `C:step[0, 1, 3, 1]` | l' and acc'*l' match the osState recurrence (rows [0, 127], cols [0, 127]) |
-| **PROVED** | `C:step[0, 1, 3, 3]` | l' and acc'*l' match the osState recurrence (rows [0, 127], cols [0, 127]) |
-| **PROVED** | `C:step@init[0, 1, 3, 0]` | l' and acc'*l' match the osState recurrence (rows [0, 127], cols [0, 127]) |
+| **PROVED** | `C:step[0, 1, 3, 1]` | max + l' + acc' (e) proved across all rows/cols and 128 lanes |
+| **PROVED** | `C:step@final[0, 1, 3, 3]` | max + l' + acc' (e) proved across all rows/cols and 128 lanes |
+| **PROVED** | `C:step@init[0, 1, 3, 0]` | max + l' + acc' (e) proved across all rows/cols and 128 lanes |
 | **PROVED** | `C:score[t=0]` | cut == scale*QK^T + mask on every grid point reaching it |
 | **PROVED** | `C:skip-sound` | skipped tiles contain no kept (row, col) |
 
@@ -159,7 +161,7 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `no-midrun-reset[scratch2]` |  |
 | **PROVED** | `termination` | bounded grid [1, 1, 1, 2] |
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_flash_attn_bq129 (tpu.matmul=2, math.exp=2, arith.extf=1, arith.truncf=1, vector.load=14, tpu.vector_store=7, scf.if=3) |
-| **PROVED** | `v6e-vmem-budget` | VMEM 450.5 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
+| **PROVED** | `v6e-vmem-budget` | VMEM 468.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
 | **PROVED** | `C:score[t=0]` | cut == scale*QK^T + mask on every grid point reaching it |
 | **FAILED** | `C:skip-sound` | a skipped tile contains a kept entry — counterexample `{"grid": [0, 0, 0, 1], "row": 128, "col": 128}` |
@@ -171,7 +173,7 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `in-bounds[q]` | blocks [1, 2, 2, 1] |
 | **PROVED** | `in-bounds[k]` | blocks [1, 2, 4, 1] |
 | **PROVED** | `in-bounds[v]` | blocks [1, 2, 4, 1] |
-| **FAILED** | `in-bounds[ab]` | block index out of range — counterexample `{"grid": [0, 0, 1, 2], "block_index": [0, 0, 2, 0], "num_blocks": [1, 2, 2, 4]}` |
+| **FAILED** | `in-bounds[ab]` | block index / slice out of range — counterexample `{"grid": [0, 0, 1, 2], "block_index": [0, 0, 2, 0], "num_blocks": [1, 2, 2, 4]}` |
 | **PROVED** | `in-bounds[o]` | blocks [1, 2, 2, 1] |
 | **PROVED** | `parallel-race[o]` | parallel dims [0, 1] |
 | **PROVED** | `contiguity[o]` |  |
@@ -198,7 +200,7 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `in-bounds[o]` | blocks [8, 1, 1] |
 | **PROVED** | `in-bounds[m]` | blocks [8, 1, 1] |
 | **PROVED** | `in-bounds[l]` | blocks [8, 1, 1] |
-| **PROVED** | `prefetch-bounds[0]` | 3 reads |
+| **PROVED** | `prefetch-bounds[0]` | 4 reads |
 | **PROVED** | `parallel-race[o]` | parallel dims [0] |
 | **PROVED** | `parallel-race[m]` | parallel dims [0] |
 | **PROVED** | `parallel-race[l]` | parallel dims [0] |
@@ -218,8 +220,9 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_ragged_mqa (tpu.matmul=2, math.exp=3, arith.extf=2, vector.load=12, tpu.vector_store=6, scf.if=2) |
 | **PROVED** | `v6e-vmem-budget` | VMEM 288.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 32 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
-| **PROVED** | `C:step[3, 5]` | l' and acc'*l' match the osState recurrence (rows [0, 7], cols [0, 127]) |
-| **PROVED** | `C:step@init[3, 0]` | l' and acc'*l' match the osState recurrence (rows [0, 7], cols [0, 127]) |
+| **PROVED** | `C:step[3, 5]` | max + l' + acc' (e) proved across all rows/cols and 128 lanes |
+| **PROVED** | `C:step@final[3, 15]` | max + l' + acc' (e) proved across all rows/cols and 128 lanes |
+| **PROVED** | `C:step@init[3, 0]` | max + l' + acc' (e) proved across all rows/cols and 128 lanes |
 | **PROVED** | `C:score[t=0]` | cut == scale*QK^T + mask on every grid point reaching it |
 | **PROVED** | `C:skip-sound` | skipped tiles contain no kept (row, col) |
 
@@ -228,12 +231,12 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | status | obligation | detail |
 |---|---|---|
 | **PROVED** | `in-bounds[q]` | blocks [8, 1, 1] |
-| **FAILED** | `in-bounds[k]` | block index out of range — counterexample `{"grid": [2, 1], "prefetch0": {"2": 1}, "block_index": [2, -1, 0], "num_blocks": [8, 16, 1]}` |
-| **FAILED** | `in-bounds[v]` | block index out of range — counterexample `{"grid": [2, 1], "prefetch0": {"2": 1}, "block_index": [2, -1, 0], "num_blocks": [8, 16, 1]}` |
+| **FAILED** | `in-bounds[k]` | block index / slice out of range — counterexample `{"grid": [2, 1], "prefetch0": {"2": 1}, "block_index": [2, -1, 0], "num_blocks": [8, 16, 1]}` |
+| **FAILED** | `in-bounds[v]` | block index / slice out of range — counterexample `{"grid": [2, 1], "prefetch0": {"2": 1}, "block_index": [2, -1, 0], "num_blocks": [8, 16, 1]}` |
 | **PROVED** | `in-bounds[o]` | blocks [8, 1, 1] |
 | **PROVED** | `in-bounds[m]` | blocks [8, 1, 1] |
 | **PROVED** | `in-bounds[l]` | blocks [8, 1, 1] |
-| **PROVED** | `prefetch-bounds[0]` | 3 reads |
+| **PROVED** | `prefetch-bounds[0]` | 4 reads |
 | **PROVED** | `parallel-race[o]` | parallel dims [0] |
 | **PROVED** | `parallel-race[m]` | parallel dims [0] |
 | **PROVED** | `parallel-race[l]` | parallel dims [0] |
@@ -262,22 +265,23 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `in-bounds[rhs]` | blocks [4, 2, 2] |
 | **PROVED** | `in-bounds[existing_out]` | blocks [2, 2] |
 | **PROVED** | `in-bounds[out]` | blocks [2, 2] |
-| **PROVED** | `prefetch-bounds[1]` | 2 reads |
-| **PROVED** | `prefetch-bounds[2]` | 5 reads |
-| **PROVED** | `prefetch-bounds[3]` | 1 reads |
+| **PROVED** | `prefetch-bounds[0]` | 2 reads |
+| **PROVED** | `prefetch-bounds[1]` | 3 reads |
+| **PROVED** | `prefetch-bounds[2]` | 8 reads |
+| **PROVED** | `prefetch-bounds[3]` | 2 reads |
 | **PROVED** | `parallel-race[out]` | parallel dims [0] |
 | **PROVED** | `contiguity[out]` |  |
 | **PROVED** | `init-at-start[out]` |  |
 | **PROVED** | `no-midrun-reset[out]` |  |
-| **PROVED** | `coverage[out]` |  |
+| **N/A** | `coverage[out]` | aliased to an input: unvisited blocks keep their value |
 | **PROVED** | `init-at-start[scratch0]` |  |
 | **PROVED** | `no-midrun-reset[scratch0]` |  |
 | **PROVED** | `termination` | bounded grid [2, dynamic, 2] |
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_gmm_with_existing_out (tpu.matmul=1, vector.load=10, tpu.vector_store=4, scf.if=3) |
 | **PROVED** | `v6e-vmem-budget` | VMEM 448.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 64 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
-| **PROVED** | `C:gmm-step@init[0, 0, 0]` | k_i=0 zeroes acc_scratch, adds LHS@RHS, and seeds out from existing_out |
-| **PROVED** | `C:gmm-step@final[0, 1, 1]` | k_i=K-1 updates rows in [group_start, group_end) with acc + LHS@RHS and preserves prior group rows (Lean GroupedMM) |
+| **PROVED** | `C:gmm-step@init[0, 0, 0]` | BlockSpec maps + k_i=0 zero acc, add LHS@RHS, seed out from existing_out across all 128x128 |
+| **PROVED** | `C:gmm-step@final[0, 1, 1]` | BlockSpec maps + k_i=1 update rows in [g_start, g_end) and preserve prior rows across all 128x128 |
 
 ### `v6e.gmm[no_existing_out]`
 
@@ -286,14 +290,15 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `in-bounds[lhs]` | blocks [2, 2] |
 | **PROVED** | `in-bounds[rhs]` | blocks [4, 2, 2] |
 | **PROVED** | `in-bounds[out]` | blocks [2, 2] |
-| **PROVED** | `prefetch-bounds[1]` | 2 reads |
-| **PROVED** | `prefetch-bounds[2]` | 2 reads |
-| **PROVED** | `prefetch-bounds[3]` | 1 reads |
+| **PROVED** | `prefetch-bounds[0]` | 2 reads |
+| **PROVED** | `prefetch-bounds[1]` | 3 reads |
+| **PROVED** | `prefetch-bounds[2]` | 3 reads |
+| **PROVED** | `prefetch-bounds[3]` | 2 reads |
 | **PROVED** | `parallel-race[out]` | parallel dims [0] |
 | **PROVED** | `contiguity[out]` |  |
 | **FAILED** | `init-at-start[out]` | accumulator read without init at run start — counterexample `{"grid": [0, 0, 0], "pred": [0, 0, 0], "prefetch1": {"0": 1}, "prefetch2": {"0": 0}, "prefetch3": {"0": 0}}` |
 | **PROVED** | `no-midrun-reset[out]` |  |
-| **PROVED** | `coverage[out]` |  |
+| **FAILED** | `coverage[out]` | output block never written — counterexample `{"block": [1, 0]}` |
 | **PROVED** | `init-at-start[scratch0]` |  |
 | **PROVED** | `no-midrun-reset[scratch0]` |  |
 | **PROVED** | `termination` | bounded grid [2, dynamic, 2] |
@@ -310,19 +315,20 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `in-bounds[rhs_scale]` | blocks [4, 2, 1, 2] |
 | **PROVED** | `in-bounds[existing_out]` | blocks [2, 2] |
 | **PROVED** | `in-bounds[out]` | blocks [2, 2] |
-| **PROVED** | `prefetch-bounds[1]` | 3 reads |
-| **PROVED** | `prefetch-bounds[2]` | 5 reads |
-| **PROVED** | `prefetch-bounds[3]` | 1 reads |
+| **PROVED** | `prefetch-bounds[0]` | 2 reads |
+| **PROVED** | `prefetch-bounds[1]` | 4 reads |
+| **PROVED** | `prefetch-bounds[2]` | 8 reads |
+| **PROVED** | `prefetch-bounds[3]` | 2 reads |
 | **PROVED** | `parallel-race[out]` | parallel dims [0] |
 | **PROVED** | `contiguity[out]` |  |
 | **PROVED** | `init-at-start[out]` |  |
-| **FAILED** | `no-midrun-reset[out]` | accumulator re-initialised mid-run — counterexample `{"grid": [0, 0, 1, 0], "pred": [0, 0, 0, 1], "prefetch1": {"0": 2}, "prefetch2": {"0": 0}, "prefetch3": {"0": 0}}` |
-| **PROVED** | `coverage[out]` |  |
+| **FAILED** | `no-midrun-reset[out]` | accumulator re-initialised mid-run — counterexample `{"grid": [0, 4, 1, 0], "pred": [0, 4, 0, 1], "prefetch1": {"0": 0, "4": 2}, "prefetch2": {"0": 0, "3": 0, "4": 1}, "prefetch3": {"0": 0}}` |
+| **N/A** | `coverage[out]` | aliased to an input: unvisited blocks keep their value |
 | **PROVED** | `init-at-start[scratch0]` |  |
 | **PROVED** | `no-midrun-reset[scratch0]` |  |
 | **PROVED** | `termination` | bounded grid [2, dynamic, 2, 2] |
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_gmm_quant_midrun_reset (tpu.matmul=1, vector.load=12, tpu.vector_store=4, scf.if=3) |
-| **PROVED** | `v6e-vmem-budget` | VMEM 449.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 64 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
+| **PROVED** | `v6e-vmem-budget` | VMEM 456.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 64 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
 
 ### `v6e.update_kv_cache_dma`
@@ -332,14 +338,15 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `in-bounds[new_kv]` | blocks [1, 1, 1, 1] |
 | **PROVED** | `in-bounds[kv_cache]` | blocks [1, 1, 1, 1] |
 | **PROVED** | `in-bounds[kv_out]` | blocks [1, 1, 1, 1] |
+| **PROVED** | `prefetch-bounds[0]` | 1 reads |
 | **N/A** | `parallel-race[kv_out]` | no parallel dims |
 | **N/A** | `contiguity[kv_out]` | explicit HBM ref (memory_space=any): no VMEM output pipeline |
-| **PROVED** | `write-at-end[kv_out]` | explicit HBM DMA write (memory_space=any) |
+| **PROVED** | `write-at-end[kv_out]` | live explicit HBM DMA write (memory_space=any) |
 | **N/A** | `coverage[kv_out]` | aliased to an input: unvisited blocks keep their value |
 | **PROVED** | `init-at-start[scratch0]` | per-step staging buffer: written before read on every grid step |
 | **N/A** | `no-midrun-reset[scratch0]` | per-step staging buffer (not a cross-step accumulator) |
 | **PROVED** | `termination` | bounded grid [8], dma_pairs=2 |
-| **PROVED** | `dma-bounds` | 6 static DMA slice bounds verified |
+| **PROVED** | `dma-bounds` | 8 static+dynamic DMA slice bounds verified |
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_update_kv_cache_dma (tpu.enqueue_dma=2, tpu.wait_dma=2) |
 | **PROVED** | `v6e-vmem-budget` | VMEM 32.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 32 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
@@ -371,6 +378,11 @@ Portable zero-external-repo suite (`examples/portable_v6e_suite.py`), scoped VME
 | **PROVED** | `v6e-mosaic-lower` | TPU v6e TC module @v6e_exp2_online_softmax (tpu.matmul=2, math.exp2=2, arith.truncf=2, vector.load=17, tpu.vector_store=8, scf.if=3) |
 | **PROVED** | `v6e-vmem-budget` | VMEM 576.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory) |
 | **PROVED** | `v6e-no-accumulator` | TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space |
+| **PROVED** | `C:step@init[0, 1, 3, 0]` | max + l' + acc' (exp2, unnorm) proved across all rows/cols and 128 lanes |
+| **PROVED** | `C:step[0, 1, 3, 1]` | max + l' + acc' (exp2, unnorm) proved across all rows/cols and 128 lanes |
+| **PROVED** | `C:step@final[0, 1, 3, 3]` | max + l' + acc' (exp2, unnorm) proved across all rows/cols and 128 lanes |
+| **PROVED** | `C:score[t=0]` | cut == scale*QK^T + mask on every grid point reaching it |
+| **PROVED** | `C:skip-sound` | skipped tiles contain no kept (row, col) |
 
 ### `v6e.vmem_overflow_guard`
 

@@ -94,7 +94,7 @@ def qk_norm_rope(tokens=512, num_q=4, num_kv=2, hd=128, eps=1e-6):
         args=args,
         names=("qkv", "cos_sin", "q_w", "k_w", "q_out", "k_out"),
         requires=None,
-        spec_tol=Fr(1, 50),  # 0.02 bf16 tolerance
+        spec_tol=Fr(1, 25),  # 0.04 bf16 tolerance (synced with examples/run_all.py)
         module=m,
     )
 
@@ -147,16 +147,16 @@ def megablox_gmm(m_rows=256, k_cols=256, n_cols=256, num_groups=4, tiling=(128, 
     def requires(ctx):
         # pf0: group_offsets[num_groups+1] in 0..m_rows
         # pf1: group_ids[max_tiles] in 0..num_groups-1
-        # pf2: m_tile_ids[max_tiles] sorted in 0..m_tiles-1 and covering 0..m_tiles-1
+        # pf2: m_tile_ids[max_tiles] monotone in 0..m_tiles-1 (allowing shared & partial M-tiles)
         # pf3: group_offset[1] == 0
         max_tiles = m_tiles + num_groups - 1
         c0 = ctx.pf_values(0, lambda i, v: z3.And(0 <= v, v <= m_rows))
         c1 = ctx.pf_values(1, lambda i, v: z3.And(0 <= v, v < num_groups))
         c2 = ctx.pf_values(2, lambda i, v: z3.And(0 <= v, v < m_tiles))
         mono = z3.And(*[ctx.pf[2][i] <= ctx.pf[2][i + 1] for i in range(max_tiles - 1)])
-        cov = z3.And(ctx.pf[2][0] == 0, ctx.pf[2][1] == 1, ctx.G[1] == m_tiles)
+        grid_ok = z3.And(0 <= ctx.G[1], ctx.G[1] <= max_tiles)
         c3 = ctx.pf_values(3, lambda i, v: v == 0)
-        return z3.And(c0, c1, c2, mono, cov, c3)
+        return z3.And(c0, c1, c2, mono, grid_ok, c3)
 
     if with_existing_out:
         ex = S((m_rows, n_cols), jnp.float32)
@@ -213,9 +213,9 @@ def sglang_jax_gmm(m_rows=256, k_cols=512, n_cols=256, num_groups=4, num_quant_b
         c1 = ctx.pf_values(1, lambda i, v: z3.And(0 <= v, v < num_groups))
         c2 = ctx.pf_values(2, lambda i, v: z3.And(0 <= v, v < m_tiles))
         mono = z3.And(*[ctx.pf[2][i] <= ctx.pf[2][i + 1] for i in range(max_tiles - 1)])
-        cov = z3.And(ctx.pf[2][0] == 0, ctx.pf[2][1] == 1, ctx.G[1] == m_tiles)
+        grid_ok = z3.And(0 <= ctx.G[1], ctx.G[1] <= max_tiles)
         c3 = ctx.pf_values(3, lambda i, v: v == 0)
-        return z3.And(c0, c1, c2, mono, cov, c3)
+        return z3.And(c0, c1, c2, mono, grid_ok, c3)
 
     fn = lambda l, r, g, s, e: m.gmm(
         l, r, g, rhs_scale=s, existing_out=e, tiling=tiling

@@ -143,6 +143,47 @@ def _load_workload_by_name(
     raise ValueError(f"Unknown suite: {suite}")
 
 
+def _derive_alias_info(fn, inputs, target: str = "v6e") -> tuple[tuple[int, ...], list[str]]:
+    """Dynamically map `pallas_call` `input_output_aliases` to outer `fn` `donate_argnums`.
+
+    Accounts for leading `grid_mapping.num_dynamic_grid_bounds` vars in `eqn.invars`
+    and collects the lowered Mosaic custom-call names for `_primary_bundle`.
+    """
+    import jax
+    from tpuverify.extract import find_pallas_calls
+    from tpuverify.mosaic import tpu_context
+
+    with tpu_context(target):
+        cj = jax.make_jaxpr(fn)(*inputs)
+    eqns = find_pallas_calls(cj)
+    outer_invars = {v: i for i, v in enumerate(cj.jaxpr.invars)}
+    donated: set[int] = set()
+    mosaic_names: list[str] = []
+
+    for eq in eqns:
+        kname = eq.params.get("name")
+        if isinstance(kname, str) and kname:
+            mosaic_names.append(kname)
+        gm = eq.params.get("grid_mapping")
+        n_dyn = int(getattr(gm, "num_dynamic_grid_bounds", 0)) if gm is not None else 0
+        operand_invars = eq.invars[n_dyn:]
+        raw_aliases = eq.params.get("input_output_aliases", ())
+        alias_pairs = raw_aliases.items() if isinstance(raw_aliases, dict) else raw_aliases
+        for in_idx, out_idx in alias_pairs:
+            if in_idx < len(operand_invars) and out_idx < len(eq.outvars):
+                var = operand_invars[in_idx]
+                out_var = eq.outvars[out_idx]
+                outer_i = outer_invars.get(var)
+                if (
+                    outer_i is not None
+                    and getattr(var.aval, "shape", None) == getattr(out_var.aval, "shape", None)
+                    and getattr(var.aval, "dtype", None) == getattr(out_var.aval, "dtype", None)
+                ):
+                    donated.add(outer_i)
+
+    return tuple(sorted(donated)), mosaic_names
+
+
 def _worker_compile_one(args: argparse.Namespace) -> None:
     """Subprocess entrypoint: configure `libtpu`, compile one kernel, parse LLO."""
     import libtpu
@@ -172,8 +213,13 @@ def _worker_compile_one(args: argparse.Namespace) -> None:
 
     t0 = time.monotonic()
     try:
+        donate_argnums, mosaic_names = _derive_alias_info(fn, inputs, target=args.target)
+
+        jit_kw: dict[str, Any] = {"in_shardings": (sharding,) * len(inputs)}
+        if donate_argnums:
+            jit_kw["donate_argnums"] = donate_argnums
         with jax.set_mesh(mesh):
-            lowered = jax.jit(fn, in_shardings=(sharding,) * len(inputs)).lower(*inputs)
+            lowered = jax.jit(fn, **jit_kw).lower(*inputs)
             compiled = lowered.compile()
         dt = round(time.monotonic() - t0, 3)
 
@@ -189,6 +235,8 @@ def _worker_compile_one(args: argparse.Namespace) -> None:
             "suite": args.suite,
             "target": args.target,
             "vmem_kib": int(args.vmem_kib),
+            "donate_argnums": list(donate_argnums),
+            "mosaic_names": mosaic_names,
             "compile_seconds": dt,
             "memory_analysis": str(compiled.memory_analysis()),
             "mosaic_dump_count": len(mosaic_files),
@@ -262,16 +310,62 @@ def _run_kernel_subprocess(
     }
 
 
-def _primary_bundle(bundles: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Pick the primary Mosaic kernel bundle (preferring non-TLP / largest bundle stream)."""
+_BUNDLE_STEM_RE = re.compile(r"^\d+-(.+?)-\d+-final(?:_bundles|-top-level-llo)\.txt$")
+_XLA_THUNK_RE = re.compile(
+    r"^(?:copy(?:\.\d+)?(?:[._-]|$)|.*[-_]copy(?:\.\d+)?(?:[._-]|$)|"
+    r"fusion(?:\.\d+)?(?:[._-]|$)|.*[-_]fusion(?:\.\d+)?(?:[._-]|$)|"
+    r"reduce[-_]window(?:\.\d+)?(?:[._-]|$))"
+)
+
+
+def _bundle_hlo_stem(llo_file: str) -> str:
+    m = _BUNDLE_STEM_RE.match(llo_file)
+    return m.group(1) if m else llo_file
+
+
+def _primary_bundle(
+    bundles: list[dict[str, Any]],
+    kernel_name: str | None = None,
+    mosaic_names: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Pick the primary Pallas Mosaic kernel bundle over XLA copy/fusion/TLP thunks."""
     if not bundles:
         return None
-    non_tlp = [
-        b for b in bundles
-        if "-TLP-" not in b.get("llo_file", "") and "<late-finalization>" not in b.get("llo_file", "")
-    ]
-    pool = non_tlp if non_tlp else bundles
-    return max(pool, key=lambda b: (b.get("mxu_ops", 0) + b.get("eup_ops", 0), b.get("num_bundles", 0)))
+
+    exact_names = {re.sub(r"\.\d+$", "", mn.lower()) for mn in (mosaic_names or []) if mn}
+    norm_candidates: set[str] = set()
+    if kernel_name:
+        base_k = kernel_name.split("@", 1)[0]
+        slug_full = re.sub(r"[^a-z0-9]+", "_", base_k.lower()).strip("_")
+        slug_head = re.sub(r"[^a-z0-9]+", "_", base_k.split("[", 1)[0].lower()).strip("_")
+        slug_tail = slug_head.split("_", 1)[1] if "_" in slug_head else slug_head
+        norm_candidates.update(s for s in (slug_full, slug_head, slug_tail) if s)
+
+    def _rank(b: dict[str, Any]) -> tuple[int, int, int]:
+        fname = b.get("llo_file", "")
+        if "-TLP-" in fname or "<late-finalization>" in fname or "<late-initialization>" in fname:
+            tier = 0
+        else:
+            stem = _bundle_hlo_stem(fname).lower()
+            stem_base = re.sub(r"\.\d+$", "", stem)
+            if _XLA_THUNK_RE.match(stem):
+                tier = 1
+            elif stem_base in exact_names:
+                tier = 4
+            elif any(
+                stem_base == c or stem_base.startswith(c + "_")
+                for c in norm_candidates
+            ):
+                tier = 3
+            else:
+                tier = 2
+        return (
+            tier,
+            int(b.get("mxu_ops", 0)) + int(b.get("eup_ops", 0)),
+            int(b.get("num_bundles", 0)),
+        )
+
+    return max(bundles, key=_rank)
 
 
 def _collect_versions() -> dict[str, str]:
@@ -354,7 +448,11 @@ def main() -> None:
         results["kernels"][res_key] = res
         if res.get("ok"):
             bundles = res.get("llo_bundles", [])
-            b0 = _primary_bundle(bundles)
+            b0 = _primary_bundle(
+                bundles,
+                kernel_name=kernel_name,
+                mosaic_names=res.get("mosaic_names"),
+            )
             if b0 is not None:
                 res["primary_llo"] = b0
                 print(

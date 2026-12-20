@@ -28,9 +28,10 @@ class TPUArchSpec:
         vmem_capacity_bytes: Physical VMEM capacity per TensorCore in bytes.
         scoped_vmem_default_bytes: Default XLA scoped VMEM limit in bytes.
         smem_capacity_bytes: Physical SMEM capacity per TensorCore in bytes.
-        hbm_capacity_bytes: HBM capacity per chip in bytes.
+        hbm_capacity_bytes: HBM capacity per TensorCore in bytes (matches `jax._src.tpu_info`).
         lean_mem_pred: Lean 4 physical memory predicate name in `PallasLean`.
         lean_scoped_pred: Lean 4 scoped memory predicate name in `PallasLean`.
+        tensor_cores_per_chip: Physical TensorCores per chip (1 on v6e, 2 on v7x Ironwood).
     """
 
     key: str
@@ -49,6 +50,12 @@ class TPUArchSpec:
     hbm_capacity_bytes: int
     lean_mem_pred: str
     lean_scoped_pred: str
+    tensor_cores_per_chip: int = 1
+
+    @property
+    def chip_hbm_capacity_bytes(self) -> int:
+        """Total HBM capacity per physical chip across all TensorCores."""
+        return self.hbm_capacity_bytes * self.tensor_cores_per_chip
 
 
 TPU_V6E = TPUArchSpec(
@@ -62,12 +69,13 @@ TPU_V6E = TPUArchSpec(
     mxu_column_size=256,
     num_mxus=2,
     num_accumulators=0,
-    vmem_capacity_bytes=134_217_728,        # 128 MiB physical VMEM
+    vmem_capacity_bytes=134_217_728,        # 128 MiB physical VMEM per TensorCore
     scoped_vmem_default_bytes=67_108_864,   # 64 MiB default XLA scoped VMEM
-    smem_capacity_bytes=1_048_576,          # 1 MiB SMEM
-    hbm_capacity_bytes=34_400_000_000,      # 32 GiB HBM2e
+    smem_capacity_bytes=1_048_576,          # 1 MiB SMEM per TensorCore
+    hbm_capacity_bytes=34_400_000_000,      # 32 GiB HBM per TensorCore & per chip
     lean_mem_pred="fitsV6eMemory",
     lean_scoped_pred="fitsV6eScopedMemory",
+    tensor_cores_per_chip=1,
 )
 
 TPU_V7X = TPUArchSpec(
@@ -81,12 +89,13 @@ TPU_V7X = TPUArchSpec(
     mxu_column_size=256,
     num_mxus=2,
     num_accumulators=128,
-    vmem_capacity_bytes=67_108_864,         # 64 MiB physical VMEM
+    vmem_capacity_bytes=67_108_864,         # 64 MiB physical VMEM per TensorCore
     scoped_vmem_default_bytes=67_108_864,   # 64 MiB scoped VMEM
-    smem_capacity_bytes=1_048_576,          # 1 MiB SMEM
-    hbm_capacity_bytes=103_000_000_000,     # 96 GiB HBM
+    smem_capacity_bytes=1_048_576,          # 1 MiB SMEM per TensorCore
+    hbm_capacity_bytes=103_000_000_000,     # 96 GiB / 103 GB per TensorCore (192 GiB / 206 GB per chip)
     lean_mem_pred="fitsV7xMemory",
     lean_scoped_pred="fitsV7xMemory",
+    tensor_cores_per_chip=2,
 )
 
 DEFAULT_TARGET: str = "v6e"

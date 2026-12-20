@@ -8,15 +8,16 @@ TPU v7x (`tpu7x:2x2x1`), it emits the actual VLIW instruction bundles
 This module parses those Final LLO bundles (the TPU machine-code analogue of
 NVIDIA PTX/SASS) and extracts formal LLO-level obligations & hardware profiles:
 
-* `llo-shalt-termination` : checks `shalt` / error-halt presence in the bundle stream
+* `llo-shalt-termination` : checks `shalt` (excluding `shalt.err` & comments)
 * `llo-bounds-checks`     : extracts `BoundsCheck ... [deref of ...]` hardware DMA
                             bounds checks statically discharged by Level A `in-bounds`
 * `llo-dma-sync-balance`  : tallies issued DMAs (`dma.hbm_to_vmem` / `dma.vmem_to_hbm`
                             / `dma.hbm_to_smem`) and completion waits (`dma.done.wait`
-                            / `vsync*` / `sflag*`)
+                            / `vsync*` excluding `vsyncpa`/`vsyncadd` / `sflag*`)
 * `llo-ip-profile`        : extracts exact TPU hardware IP counts across MXU
-                            (`mxu0`/`mxu1` and dual-MXU occupancy %), EUP
-                            (`vexp2`/`vexp`/`vrcp`/`vlog2`/`vrsqrt`), XLU, VALU,
+                            (`mxu0`/`mxu1` systolic matmul/dot ops excluding
+                            `vpop*`/`vmatprep*`/`vmatpush*`, dual-MXU occupancy %),
+                            EUP (`vexp2`/`vexp`/`vrcp`/`vlog2`/`vrsqrt`), XLU, VALU,
                             VPOP, VLOAD/FILL, VSTORE/SPILL, and Scalar/Branch ops
 """
 from __future__ import annotations
@@ -56,14 +57,22 @@ class LLOSummary(NamedTuple):
 
 # Matches both plain (`0x1 : {`) and annotated (`0x21 LB: > {`, `0x9c PF: {`) VLIW bundles
 _BUNDLE_RE = re.compile(r"^\s*(?:0x[0-9a-fA-F]+|\d+)[^:{\n]*:[^{\n]*\{(.*)")
-_TLP_INST_RE = re.compile(
-    r"^\s*(?:%[a-zA-Z0-9_.,\s]+\s*=\s*)?(?:\([^)]*\)\s+)?([a-zA-Z][a-zA-Z0-9_.]*)\b"
+# Strips leading `[thread:$0]`, `@p0`/`@!rp1`, `(!%p0)`/`(%p0)`, and `%v0, %v1 =` prefixes.
+_INST_PREFIX_RE = re.compile(
+    r"(?:\[[^\]]*\]\s*|@!?r?p\d+\s+|\(!?%[a-zA-Z0-9_]+\)\s*|%[a-zA-Z0-9_.,\s]*=\s*)"
 )
-_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
-_INST_MNEMONIC_RE = re.compile(
-    r"(?:^|=\s*)(?:@!?r?p\d+\s+|\(!?%[a-zA-Z0-9_]+\)\s+)?([a-zA-Z][a-zA-Z0-9_.]*)"
-)
+# Matches lower/upper-case mnemonics including `.` and `-` interior separators,
+# never ending on a trailing `.` or `-` (e.g. `inlined_call_operand.<no memory space>`).
+_MNEMONIC_START_RE = re.compile(r"([a-zA-Z](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)")
 _PASS_STEM_RE = re.compile(r"^(\d+-.+?)-\d+-final(?:_bundles|_hlo-static-per-bundle-utilization)\.txt$")
+
+# MRF push / prep / pop operations carry `.mxu0`/`.mxu1` unit suffixes in VLIW LLO
+# but execute on XLU / VALU / VPOP slots rather than systolic MXU matmul slots.
+_NON_MXU_SLOT_PREFIXES = (
+    "vpop",
+    "vmatprep",
+    "vmatpush",
+)
 
 _VALU_PREFIXES = (
     "vadd",
@@ -89,6 +98,121 @@ _VALU_PREFIXES = (
     "vneg",
     "vclamp",
 )
+
+
+def _strip_comments(text: str) -> str:
+    """Strip nested `/* ... */`, `// ...`, full-line `# ...` comments, and quoted string contents.
+
+    Preserves mid-line `#` operand symbols such as `[smem:[#allocation19_spill]]`
+    and line breaks so bundle boundaries and `_spill` detection remain exact.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    block_depth = 0
+    at_line_start = True
+    while i < n:
+        if block_depth > 0:
+            if text.startswith("/*", i):
+                block_depth += 1
+                i += 2
+            elif text.startswith("*/", i):
+                block_depth -= 1
+                i += 2
+            elif text[i] == "\n":
+                # Preserve line breaks so bundle boundaries remain intact.
+                out.append("\n")
+                at_line_start = True
+                i += 1
+            else:
+                i += 1
+        elif text.startswith("/*", i):
+            block_depth = 1
+            at_line_start = False
+            i += 2
+        elif text.startswith("//", i) or (at_line_start and text[i] == "#"):
+            nl = text.find("\n", i + 1)
+            if nl == -1:
+                break
+            out.append("\n")
+            at_line_start = True
+            i = nl + 1
+        elif text[i] == '"':
+            # Replace string literal contents with `""` so annotations inside quotes
+            # cannot be misparsed as mnemonics, braces, or instructions.
+            out.append('"')
+            at_line_start = False
+            i += 1
+            while i < n:
+                ch = text[i]
+                if ch == "\\":
+                    if i + 1 < n and text[i + 1] == "\n":
+                        out.append("\n")
+                    i += 2
+                    continue
+                if ch == "\n":
+                    out.append("\n")
+                elif ch == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append('"')
+        else:
+            ch = text[i]
+            out.append(ch)
+            if ch == "\n":
+                at_line_start = True
+            elif ch not in (" ", "\t", "\r"):
+                at_line_start = False
+            i += 1
+    return "".join(out)
+
+
+def _is_ignored_mnemonic(op: str) -> bool:
+    """Return True for NOPs and non-hardware compiler scheduling / ABI pseudo-ops."""
+    if op in ("snop", "vnop", "inlined_call", "inlined_call_operand", "compiler"):
+        return True
+    return op.startswith(
+        (
+            "inlined_call.",
+            "inlined_call_operand.",
+            "compiler-",
+            "compiler_",
+            "compiler.",
+        )
+    )
+
+
+def _extract_mnemonic(inst: str) -> str | None:
+    """Extract the lower-cased instruction mnemonic after stripping prefixes."""
+    s = inst.strip()
+    if not s or s.startswith(("$", "#", ".", "}")):
+        return None
+    while s:
+        m_pre = _INST_PREFIX_RE.match(s)
+        if not m_pre:
+            break
+        s = s[m_pre.end() :].lstrip()
+    if not s or s.startswith(("$", "#", ".")):
+        return None
+    m = _MNEMONIC_START_RE.match(s)
+    if not m:
+        return None
+    # Reject block labels like `region4:` in top-level LLO dumps.
+    if s[m.end() :].lstrip().startswith(":"):
+        return None
+    return m.group(1).lower()
+
+
+def _iter_bundle_instructions(body: str) -> list[str]:
+    """Split a single- or multi-line VLIW bundle body into instruction strings."""
+    insts: list[str] = []
+    for chunk in body.split(";;"):
+        for ln in chunk.splitlines():
+            s = ln.strip()
+            if s:
+                insts.append(s)
+    return insts
 
 
 def _parse_utilization_table(utilization_path: Path) -> dict | None:
@@ -138,6 +262,34 @@ def _has_mxu_unit(mnemonic: str, unit: str) -> bool:
     return mnemonic.endswith(f".{unit}") or f".{unit}." in mnemonic
 
 
+def _is_mxu_unit_op(mnemonic: str, unit: str) -> bool:
+    """Return True iff `mnemonic` is a systolic MXU matmul/dot op on `unit` (`mxu0`/`mxu1`)."""
+    return not mnemonic.startswith(_NON_MXU_SLOT_PREFIXES) and _has_mxu_unit(mnemonic, unit)
+
+
+def _is_mxu_op(mnemonic: str) -> bool:
+    """Return True iff `mnemonic` is a systolic MXU matmul/dot op (excluding MRF prep/push/pop)."""
+    if mnemonic.startswith(_NON_MXU_SLOT_PREFIXES):
+        return False
+    return (
+        mnemonic.startswith(("vdwg", "vmatmul", "vmxu", "vgmm"))
+        or _has_mxu_unit(mnemonic, "mxu0")
+        or _has_mxu_unit(mnemonic, "mxu1")
+    )
+
+
+def _consume_bundle_text(text: str, depth: int) -> tuple[str, int]:
+    """Scan `text` updating `{}` nesting depth; stop when `depth` reaches 0."""
+    for i, ch in enumerate(text):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[:i], 0
+    return text, depth
+
+
 def parse_final_bundles(
     kernel: str,
     path: str | Path,
@@ -151,44 +303,60 @@ def parse_final_bundles(
     `VSTORE`, `VSTORE:SPILL`) and `dual_mxu_pct` are taken from the compiler's
     utilization table while mnemonic-level metrics (`mxu0_ops`, `mxu1_ops`,
     `dma_starts`, `dma_waits`, `dma_bounds_checks`, `has_shalt`, `branch_ops`)
-    are parsed from the bundle stream.
+    are parsed from the comment-stripped bundle stream.
     """
     p = Path(path)
     raw_text = p.read_text(encoding="utf-8", errors="ignore")
     dma_bounds_checks = len(re.findall(r"BoundsCheck\s+\d+\s+\[deref of", raw_text))
 
-    # Strip nested or single-level /* ... */ comments before extracting active instructions
-    clean = raw_text
-    for _ in range(3):
-        clean = _COMMENT_RE.sub("", clean)
+    # Strip both /* ... */ and // ... comments before scanning bundles or mnemonics.
+    clean = _strip_comments(raw_text)
 
     mnemonics: Counter[str] = Counter()
-    bundle_count = 0
-    dual_mxu_bundles = 0
+    bundle_bodies: list[str] = []
+    in_bundle = False
+    brace_depth = 0
+    cur_parts: list[str] = []
 
     for line in clean.splitlines():
-        bm = _BUNDLE_RE.match(line)
-        if not bm:
-            continue
-        bundle_count += 1
-        body = bm.group(1)
-        if "}" in body:
-            body = body.rsplit("}", 1)[0]
+        if not in_bundle:
+            bm = _BUNDLE_RE.match(line)
+            if not bm:
+                continue
+            rest = bm.group(1)
+            chunk, brace_depth = _consume_bundle_text(rest, 1)
+            if brace_depth == 0:
+                bundle_bodies.append(chunk)
+            else:
+                in_bundle = True
+                cur_parts = [chunk]
+        else:
+            chunk, brace_depth = _consume_bundle_text(line, brace_depth)
+            cur_parts.append(chunk)
+            if brace_depth == 0:
+                bundle_bodies.append("\n".join(cur_parts))
+                cur_parts = []
+                in_bundle = False
+
+    if in_bundle and cur_parts:
+        # Handle a truncated trailing bundle cleanly instead of silently dropping it.
+        bundle_bodies.append("\n".join(cur_parts))
+
+    bundle_count = len(bundle_bodies)
+    dual_mxu_bundles = 0
+
+    for body in bundle_bodies:
         has_m0 = False
         has_m1 = False
-        for inst in body.split(";;"):
-            im = _INST_MNEMONIC_RE.search(inst.strip())
-            if not im:
-                continue
-            op = im.group(1).lower()
-            if op in ("snop", "vnop"):
+        for inst in _iter_bundle_instructions(body):
+            op = _extract_mnemonic(inst)
+            if op is None or _is_ignored_mnemonic(op):
                 continue
             mnemonics[op] += 1
-            if not op.startswith("vpop"):
-                if _has_mxu_unit(op, "mxu0"):
-                    has_m0 = True
-                elif _has_mxu_unit(op, "mxu1"):
-                    has_m1 = True
+            if _is_mxu_unit_op(op, "mxu0"):
+                has_m0 = True
+            elif _is_mxu_unit_op(op, "mxu1"):
+                has_m1 = True
         if has_m0 and has_m1:
             dual_mxu_bundles += 1
 
@@ -199,31 +367,19 @@ def parse_final_bundles(
         llo_kind = "top_level_llo"
         for line in clean.splitlines():
             s = line.strip()
-            if not s or s.startswith(("//", "$", "#", "}")):
+            if not s or s.startswith(("$", "#", ".", "}")):
                 continue
-            m = _TLP_INST_RE.match(s)
-            if m:
-                op = m.group(1).lower()
-                if op not in ("snop", "vnop", "inlined_call"):
-                    mnemonics[op] += 1
+            op = _extract_mnemonic(s)
+            if op is not None and not _is_ignored_mnemonic(op):
+                mnemonics[op] += 1
         num_bundles = sum(mnemonics.values())
 
-    has_shalt = any(k.startswith("shalt") for k in mnemonics) or bool(
-        re.search(r"\bshalt\b", raw_text)
-    )
-    mxu0_ops = sum(v for k, v in mnemonics.items() if _has_mxu_unit(k, "mxu0"))
-    mxu1_ops = sum(v for k, v in mnemonics.items() if _has_mxu_unit(k, "mxu1"))
+    # Only match actual `shalt` instructions in comment-stripped code (never `shalt.err`).
+    has_shalt = mnemonics.get("shalt", 0) > 0
+    mxu0_ops = sum(v for k, v in mnemonics.items() if _is_mxu_unit_op(k, "mxu0"))
+    mxu1_ops = sum(v for k, v in mnemonics.items() if _is_mxu_unit_op(k, "mxu1"))
     vpop_ops = sum(v for k, v in mnemonics.items() if k.startswith("vpop"))
-    mxu_ops = sum(
-        v
-        for k, v in mnemonics.items()
-        if not k.startswith("vpop")
-        and (
-            k.startswith(("vdwg", "vmat", "vmxu", "vgmm"))
-            or _has_mxu_unit(k, "mxu0")
-            or _has_mxu_unit(k, "mxu1")
-        )
-    )
+    mxu_ops = sum(v for k, v in mnemonics.items() if _is_mxu_op(k))
     eup_ops = sum(
         v
         for k, v in mnemonics.items()
@@ -260,7 +416,8 @@ def parse_final_bundles(
     dma_waits = sum(
         v
         for k, v in mnemonics.items()
-        if "dma.done" in k or "dma_done" in k or "vsync" in k or "sflag" in k
+        if not k.startswith(("vsyncpa", "vsyncadd"))
+        and ("dma.done" in k or "dma_done" in k or "vsync" in k or "sflag" in k)
     )
     vload_ops = sum(v for k, v in mnemonics.items() if k.startswith(("vld", "vload")))
     vstore_ops = sum(v for k, v in mnemonics.items() if k.startswith(("vst", "vstore")))

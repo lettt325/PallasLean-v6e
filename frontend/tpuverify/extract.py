@@ -25,11 +25,13 @@ class Block(NamedTuple):
     role: str  # "in" | "out"
     pos: int  # operand position within its role
     name: str
-    dims: tuple  # per array dim: ("squeezed", 1) | ("blocked", size) | ("element", size, pad_hi) | ("bounded", size)
+    dims: tuple  # ("squeezed", 1) | ("blocked", bs) | ("element", bs, pad_lo, pad_hi) | ("bounded", bs)
     array_shape: tuple
     dtype: Any
     index_map: jc.Jaxpr  # (grid indices..., prefetch refs...) -> block indices
     memory_space: str = "vmem"
+    index_map_out_tree: Any = None
+    index_map_consts: tuple = ()
 
 
 class KernelModel(NamedTuple):
@@ -45,6 +47,7 @@ class KernelModel(NamedTuple):
     scratch_avals: tuple
     body: jc.Jaxpr  # invars: prefetch, inputs, outputs, scratch refs
     eqn: Any
+    body_consts: tuple = ()
 
 
 def _sub_jaxprs(eqn):
@@ -81,8 +84,9 @@ def _dims(block_shape) -> tuple:
             out.append(("blocked", int(d.block_size)))
         elif isinstance(d, plcore.Element):
             pad = getattr(d, "padding", None)
+            pad_lo = int(pad[0]) if pad else 0
             pad_hi = int(pad[1]) if pad else 0
-            out.append(("element", int(d.block_size), pad_hi))
+            out.append(("element", int(d.block_size), pad_lo, pad_hi))
         elif bounded_cls is not None and isinstance(d, bounded_cls):
             out.append(("bounded", int(d.block_size)))
         else:
@@ -132,8 +136,10 @@ def model_from_eqn(eqn, name: str, arg_names=()) -> KernelModel:
         label = arg_names[k] if k < len(arg_names) else f"{role}{pos}"
         mem = _memory_space(bm.block_aval)
         index_map = bm.index_map_jaxpr
+        index_map_consts = tuple(getattr(index_map, "consts", ()) or ())
         if hasattr(index_map, "jaxpr"):
             index_map = index_map.jaxpr
+        out_tree = getattr(bm, "index_map_out_tree", None)
         blocks.append(
             Block(
                 role,
@@ -144,9 +150,12 @@ def model_from_eqn(eqn, name: str, arg_names=()) -> KernelModel:
                 bm.array_aval.dtype,
                 index_map,
                 mem,
+                out_tree,
+                index_map_consts,
             )
         )
     body = eqn.params["jaxpr"]
+    body_consts = tuple(getattr(body, "consts", ()) or ())
     if hasattr(body, "jaxpr"):
         body = body.jaxpr
     npf = gm.num_index_operands
@@ -161,6 +170,7 @@ def model_from_eqn(eqn, name: str, arg_names=()) -> KernelModel:
         scratch_avals=tuple(gm.scratch_avals),
         body=body,
         eqn=eqn,
+        body_consts=body_consts,
     )
 
 

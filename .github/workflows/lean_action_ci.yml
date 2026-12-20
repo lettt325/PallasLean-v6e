@@ -16,6 +16,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: leanprover/lean-action@v1
       - uses: leanprover-community/docgen-action@v1
+
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip jax jaxlib numpy z3-solver sympy pytest
+      - name: Run pytest regression suite
+        env:
+          JAX_PLATFORMS: cpu
+        run: pytest -v tests/

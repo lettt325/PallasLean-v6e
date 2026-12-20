@@ -40,10 +40,12 @@ from __future__ import annotations
 import argparse
 from fractions import Fraction as Fr
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from typing import Any
@@ -130,7 +132,12 @@ ALL_TESTS = [
 OOB_HALT_TESTS = {"bug_flash_ab_oob", "bug_ragged_negative_block"}
 
 
-def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any]:
+def run_single_test(
+    test_name: str,
+    *,
+    interpret: bool = False,
+    calibration_path: Path | None = None,
+) -> dict[str, Any]:
     """Execute one validation test and return a JSON-serializable result dict."""
     _setup_paths()
     import jax
@@ -139,16 +146,30 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
     import jax.numpy as jnp
     import portable_v6e_suite as PS
     from tpuverify.roundoff import (
+        DEFAULT_EXP_UE,
         AttnShape,
+        DivModel,
         Exp2Model,
         ExpModel,
         gmm_roundoff,
+        load_v6e_calibration,
         online_exp2_normalized,
         online_normalized,
         qk_norm_rope_roundoff,
         softmax_then_pv,
         tree_sum,
     )
+
+    def _get_cal() -> dict[str, Any]:
+        if calibration_path is not None and Path(calibration_path).is_file():
+            return load_v6e_calibration(calibration_path)
+        return {
+            "exp_model": ExpModel(ue=DEFAULT_EXP_UE, etae=Fr(2) ** -126),
+            "exp2_model": Exp2Model(ue2=Fr(1, 2**21), etae2=Fr(2) ** -126),
+            "div_model": DivModel(u_div=Fr(1, 2**22), eta=Fr(2) ** -126),
+            "rsqrt_u": Fr(1, 2**22),
+            "source": "conservative default (not yet calibrated)",
+        }
 
     rng = np.random.default_rng(0)
 
@@ -167,6 +188,25 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
             out_specs=pl.BlockSpec((blk, 128), lambda i: (i, 0)),
             interpret=interpret,
         )(x)
+
+    def _pallas_ew2(f, a, b):
+        rows = int(a.shape[0])
+        blk = min(512, rows)
+
+        def _k(a_ref, b_ref, o_ref):
+            o_ref[...] = f(a_ref[...], b_ref[...])
+
+        return pl.pallas_call(
+            _k,
+            out_shape=jax.ShapeDtypeStruct(a.shape, a.dtype),
+            grid=(rows // blk,),
+            in_specs=[
+                pl.BlockSpec((blk, 128), lambda i: (i, 0)),
+                pl.BlockSpec((blk, 128), lambda i: (i, 0)),
+            ],
+            out_specs=pl.BlockSpec((blk, 128), lambda i: (i, 0)),
+            interpret=interpret,
+        )(a, b)
 
     # ---------- 1. Hardware arithmetic calibration ----------
     if test_name == "exp_calibration":
@@ -202,17 +242,30 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         }
 
     if test_name == "div_calibration":
+        # Dynamic two-input a / b across varied exponent ranges so XLA cannot strength-reduce
+        # division into multiplication by a compile-time reciprocal constant (BUG-D09).
         rows = 256 if interpret else 4096
-        x = rng.uniform(1.0, 2.0, (rows, 128)).astype(np.float32)
-        y = np.asarray(_pallas_ew(lambda v: 1.0 / v, jnp.asarray(x))).astype(np.float64)
-        rel_recip = np.abs(y - 1.0 / x.astype(np.float64)) * x.astype(np.float64)
-        z = np.asarray(_pallas_ew(lambda v: v / 3.0, jnp.asarray(x))).astype(np.float64)
-        rel_div = np.abs(z - x.astype(np.float64) / 3.0) / (x.astype(np.float64) / 3.0)
+        exp_a = rng.integers(-30, 31, size=(rows, 128))
+        exp_b = rng.integers(-30, 31, size=(rows, 128))
+        sign_a = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=(rows, 128))
+        sign_b = rng.choice(np.array([-1.0, 1.0], dtype=np.float32), size=(rows, 128))
+        a = (sign_a * rng.uniform(1.0, 2.0, (rows, 128)) * np.ldexp(1.0, exp_a)).astype(np.float32)
+        b = (sign_b * rng.uniform(1.0, 2.0, (rows, 128)) * np.ldexp(1.0, exp_b)).astype(np.float32)
+        # Keep the first 64 rows in [1.0, 2.0] as well so unit-range accuracy is always covered.
+        a[:64] = rng.uniform(1.0, 2.0, (64, 128)).astype(np.float32)
+        b[:64] = rng.uniform(1.0, 2.0, (64, 128)).astype(np.float32)
+        y = np.asarray(_pallas_ew(lambda v: 1.0 / v, jnp.asarray(b))).astype(np.float64)
+        ref_recip = 1.0 / b.astype(np.float64)
+        rel_recip = np.abs(y - ref_recip) / np.abs(ref_recip)
+        z = np.asarray(_pallas_ew2(lambda u, v: u / v, jnp.asarray(a), jnp.asarray(b))).astype(np.float64)
+        ref_div = a.astype(np.float64) / b.astype(np.float64)
+        rel_div = np.abs(z - ref_div) / np.abs(ref_div)
         return {
             "recip_max_rel": float(rel_recip.max()),
             "recip_in_ulps_2^-24": float(rel_recip.max() * 2**24),
             "div_max_rel": float(rel_div.max()),
             "div_in_ulps_2^-24": float(rel_div.max() * 2**24),
+            "div_exp_range": [-30, 30],
             "u_f32": 2.0 ** -24,
         }
 
@@ -265,8 +318,8 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         bf = np.asarray(b.astype(jnp.float32), np.float64)
         ref = af @ bf
         err = float(np.abs(np.asarray(out, np.float64) - ref).max())
-        # STree.err_bound for n=256 exact bf16*bf16 leaves with |a|,|b| <= 1 -> sum|x| <= 256
-        stree_bound = float(tree_sum(256, Fr(256), Fr(0), "float32"))
+        # STree.err_bound for n=256 bf16*bf16 leaves with FTZ leaf underflow esum = 256 * 2^-126 (BUG-D05)
+        stree_bound = float(tree_sum(256, Fr(256), 256 * Fr(2) ** -126, "float32"))
         return {
             "shape": [256, 256],
             "max_abs_err": err,
@@ -302,9 +355,20 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         return {"max_abs_err": err, "exact_match": bool(err == 0.0)}
 
     if test_name == "qk_norm_rope_bound":
+        cal = _get_cal()
         T, HQ, HKV, D = 512, 4, 2, 128
+        # Enforce rms >= 0.5 on every Q and K head vector (BUG-D02).
         qkv_f = rng.uniform(-1.0, 1.0, (T, (HQ + 2 * HKV) * D)).astype(np.float32)
+        qkv_heads = qkv_f[:, : (HQ + HKV) * D].reshape(T, HQ + HKV, D)
+        for ti in range(T):
+            for hi in range(HQ + HKV):
+                while float(np.sqrt(np.mean(qkv_heads[ti, hi].astype(np.float64) ** 2))) < 0.5:
+                    qkv_heads[ti, hi] = rng.uniform(-1.0, 1.0, (D,)).astype(np.float32)
+        qkv_f[:, : (HQ + HKV) * D] = qkv_heads.reshape(T, (HQ + HKV) * D)
         angles = rng.uniform(-np.pi, np.pi, (T, D // 2)).astype(np.float32)
+        angles64 = angles.astype(np.float64)
+        c_exact = np.cos(angles64)[:, None, :]
+        s_exact = np.sin(angles64)[:, None, :]
         cs_f = np.concatenate([np.cos(angles), np.sin(angles)], axis=-1)
         qw_f = rng.uniform(0.5, 1.0, (D,)).astype(np.float32)
         kw_f = rng.uniform(0.5, 1.0, (D,)).astype(np.float32)
@@ -314,36 +378,63 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         kw_b = jnp.asarray(kw_f, jnp.bfloat16)
         qo, ko = PS.qk_norm_rope_fn(qkv_b, cs_b, qw_b, kw_b, num_q=HQ, num_kv=HKV, hd=D, eps=1e-6, interpret=interpret)
 
+        # Reference uses quantized kernel inputs qkv_b, qw_b, kw_b, but UNQUANTIZED FP64 cos(angles)/sin(angles)!
         qkv64 = np.asarray(qkv_b.astype(jnp.float32), np.float64)
-        cs64 = np.asarray(cs_b.astype(jnp.float32), np.float64)
         qw64 = np.asarray(qw_b.astype(jnp.float32), np.float64)
         kw64 = np.asarray(kw_b.astype(jnp.float32), np.float64)
-        c, s = cs64[:, None, : D // 2], cs64[:, None, D // 2 :]
 
         qf = qkv64[:, : HQ * D].reshape(T, HQ, D)
+        min_q_rms = float(np.sqrt(np.mean(qf * qf, axis=-1)).min())
         qn = (qf / np.sqrt(np.mean(qf * qf, axis=-1, keepdims=True) + 1e-6)) * qw64
-        q_ref = np.concatenate([qn[..., : D // 2] * c - qn[..., D // 2 :] * s, qn[..., D // 2 :] * c + qn[..., : D // 2] * s], axis=-1).reshape(T, HQ * D)
+        q_ref = np.concatenate(
+            [qn[..., : D // 2] * c_exact - qn[..., D // 2 :] * s_exact, qn[..., D // 2 :] * c_exact + qn[..., : D // 2] * s_exact],
+            axis=-1,
+        ).reshape(T, HQ * D)
 
         kf = qkv64[:, HQ * D : (HQ + HKV) * D].reshape(T, HKV, D)
+        min_k_rms = float(np.sqrt(np.mean(kf * kf, axis=-1)).min())
         kn = (kf / np.sqrt(np.mean(kf * kf, axis=-1, keepdims=True) + 1e-6)) * kw64
-        k_ref = np.concatenate([kn[..., : D // 2] * c - kn[..., D // 2 :] * s, kn[..., D // 2 :] * c + kn[..., : D // 2] * s], axis=-1).reshape(T, HKV * D)
+        k_ref = np.concatenate(
+            [kn[..., : D // 2] * c_exact - kn[..., D // 2 :] * s_exact, kn[..., D // 2 :] * c_exact + kn[..., : D // 2] * s_exact],
+            axis=-1,
+        ).reshape(T, HKV * D)
 
         err_q = float(np.abs(np.asarray(qo.astype(jnp.float32), np.float64) - q_ref).max())
         err_k = float(np.abs(np.asarray(ko.astype(jnp.float32), np.float64) - k_ref).max())
-        bound = float(qk_norm_rope_roundoff(hd=D, x_abs=Fr(1), w_abs=Fr(1), min_rms=Fr(1), out_dtype="bfloat16")["eps_abs"])
+        bound = float(
+            qk_norm_rope_roundoff(
+                hd=D,
+                x_abs=Fr(1),
+                w_abs=Fr(1),
+                min_rms=Fr(1, 2),
+                out_dtype="bfloat16",
+                eps=Fr(1, 1_000_000),
+                rsqrt_u=cal["rsqrt_u"],
+                cs_abs=Fr(1),
+                cs_dtype="bfloat16",
+            )["eps_abs"]
+        )
         return {
             "q_max_abs_err": err_q,
             "k_max_abs_err": err_k,
+            "min_q_rms": min_q_rms,
+            "min_k_rms": min_k_rms,
             "eps_bound": bound,
-            "within_bound": bool(max(err_q, err_k) <= bound),
+            "rsqrt_u": float(cal["rsqrt_u"]),
+            "cal_source": cal.get("source", ""),
+            "within_bound": bool(max(err_q, err_k) <= bound and min(min_q_rms, min_k_rms) >= 0.5),
         }
 
     if test_name == "flash_single_step_bound":
+        cal = _get_cal()
         B, H, Q, KV, D = (1, 1, 256, 256, 128) if interpret else (1, 2, 1024, 1024, 128)
-        em = ExpModel(ue=Fr(1, 2**21), etae=Fr(2) ** -126)
+        em = cal["exp_model"]
+        dm = cal["div_model"]
         bound = float(
             softmax_then_pv(
-                AttnShape(KV, D, Fr(1), Fr(1), Fr(1), Fr(1, 8), "bfloat16", "bfloat16"), em
+                AttnShape(KV, D, Fr(1), Fr(1), Fr(1), Fr(1, 8), "bfloat16", "bfloat16"),
+                em,
+                div_model=dm,
             )["eps_abs"]
         )
         out = {}
@@ -356,10 +447,14 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
             ref, _ = _ref_attn(*(np.asarray(t.astype(jnp.float32)) for t in (qb, kb, vb)), False, 0.125)
             out[case] = {"max_abs_err": float(np.abs(np.asarray(o.astype(jnp.float32), np.float64) - ref).max())}
         out["eps_bound"] = bound
+        out["cal_source"] = cal.get("source", "")
         out["within_bound"] = all(out[c]["max_abs_err"] <= bound for c in ("uniform", "peaked"))
         return out
 
     if test_name == "flash_causal_multiblock_bound":
+        cal = _get_cal()
+        em = cal["exp_model"]
+        dm = cal["div_model"]
         B, H, Q, KV, D = (1, 1, 256, 256, 128) if interpret else (1, 2, 512, 512, 128)
         q = jnp.asarray(rng.uniform(-1.0, 1.0, (B, H, Q, D)), jnp.bfloat16)
         k = jnp.asarray(rng.uniform(-1.0, 1.0, (B, H, KV, D)), jnp.bfloat16)
@@ -367,18 +462,58 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         o = PS.flash_attn_fn(q, k, v, causal=True, block_q=128, block_k=128, sm_scale=0.125, interpret=interpret)
         ref, _ = _ref_attn(*(np.asarray(t.astype(jnp.float32)) for t in (q, k, v)), True, 0.125)
         err = float(np.abs(np.asarray(o.astype(jnp.float32), np.float64) - ref).max())
-        em = ExpModel(ue=Fr(1, 2**21), etae=Fr(2) ** -126)
         bound = float(
             online_normalized(
-                AttnShape(KV, D, Fr(1), Fr(1), Fr(1), Fr(1, 8), "float32", "bfloat16"),
+                AttnShape(
+                    KV, D, Fr(1), Fr(1), Fr(1), Fr(1, 8), "float32", "bfloat16",
+                    q_cast="bfloat16", k_cast="bfloat16", v_cast="float32",
+                    v_in_dtype="float32", qk_precision="default", pv_precision="highest",
+                ),
                 em,
                 n_blocks=KV // 128,
                 block=128,
+                div_model=dm,
             )["eps_abs"]
         )
-        return {"max_abs_err": err, "eps_bound": bound, "within_bound": bool(err <= bound)}
+        # Adversarial BUG-D01 Counterexample 2 on row 511 (KV=512).
+        q_adv = jnp.ones((1, 1, 512, 128), jnp.bfloat16)
+        k_adv_np = np.zeros((1, 1, 512, 128), np.float32)
+        k_adv_np[0, 0, 1:, :11] = -0.5
+        k_adv_np[0, 0, 1:, 11] = -0.013916015625
+        k_adv_np[0, 0, 1:, 12] = 8.0 * math.log(257.0 / 512.0) + 5.5 + 0.013916015625 + 1e-6
+        v_adv_np = np.ones((1, 1, 512, 128), np.float32)
+        v_adv_np[0, 0, 0, :] = -0.5
+        k_adv = jnp.asarray(k_adv_np, jnp.bfloat16)
+        v_adv = jnp.asarray(v_adv_np, jnp.bfloat16)
+        o_adv = PS.flash_attn_fn(q_adv, k_adv, v_adv, causal=True, block_q=128, block_k=128, sm_scale=0.125, interpret=interpret)
+        ref_adv, _ = _ref_attn(*(np.asarray(t.astype(jnp.float32)) for t in (q_adv, k_adv, v_adv)), True, 0.125)
+        adv_err = float(np.abs(np.asarray(o_adv[0, 0, 511].astype(jnp.float32), np.float64) - ref_adv[0, 0, 511]).max())
+        adv_bound = float(
+            online_normalized(
+                AttnShape(
+                    512, 128, Fr(1), Fr(1), Fr(1), Fr(1, 8), "float32", "bfloat16",
+                    q_cast="bfloat16", k_cast="bfloat16", v_cast="float32",
+                    v_in_dtype="float32", qk_precision="default", pv_precision="highest",
+                ),
+                em,
+                n_blocks=4,
+                block=128,
+                div_model=dm,
+            )["eps_abs"]
+        )
+        return {
+            "max_abs_err": err,
+            "eps_bound": bound,
+            "adv_row511_err": adv_err,
+            "adv_eps_bound": adv_bound,
+            "cal_source": cal.get("source", ""),
+            "within_bound": bool(err <= bound and adv_err <= adv_bound <= 0.01),
+        }
 
     if test_name == "exp2_online_softmax_bound":
+        cal = _get_cal()
+        em2 = cal["exp2_model"]
+        dm = cal["div_model"]
         B, H, Q, KV, D = (1, 1, 256, 256, 128) if interpret else (1, 2, 512, 512, 128)
         q = jnp.asarray(rng.uniform(-1.0, 1.0, (B, H, Q, D)), jnp.bfloat16)
         k = jnp.asarray(rng.uniform(-1.0, 1.0, (B, H, KV, D)), jnp.bfloat16)
@@ -387,23 +522,29 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         ref_o, ref_lse2 = _ref_attn(*(np.asarray(t.astype(jnp.float32)) for t in (q, k, v)), True, 0.125)
         err_o = float(np.abs(np.asarray(o.astype(jnp.float32), np.float64) - ref_o).max())
         err_lse = float(np.abs(np.asarray(lse, np.float64) - ref_lse2).max())
-        em2 = Exp2Model(ue2=Fr(1, 2**21), etae2=Fr(2) ** -126)
-        bound = float(
-            online_exp2_normalized(
-                AttnShape(KV, D, Fr(1), Fr(1), Fr(1), Fr(1, 8), "bfloat16", "bfloat16"),
-                em2,
-                n_blocks=KV // 128,
-                block=128,
-            )["eps_abs"]
+        r_e2 = online_exp2_normalized(
+            AttnShape(KV, D, Fr(1), Fr(1), Fr(1), Fr(1, 8), "bfloat16", "bfloat16"),
+            em2,
+            n_blocks=KV // 128,
+            block=128,
+            div_model=dm,
         )
+        bound = float(r_e2["eps_abs"])
+        lse_bound = float(r_e2["lse_eps_abs"])
         return {
             "max_abs_err": err_o,
             "lse2_max_abs_err": err_lse,
             "eps_bound": bound,
-            "within_bound": bool(err_o <= bound),
+            "lse2_eps_bound": lse_bound,
+            "lse2_within_bound": bool(err_lse <= lse_bound),
+            "cal_source": cal.get("source", ""),
+            "within_bound": bool(err_o <= bound and err_lse <= lse_bound),
         }
 
     if test_name == "ragged_mqa_bound":
+        cal = _get_cal()
+        em = cal["exp_model"]
+        dm = cal["div_model"]
         B, H, T, D = (4, 8, 1024, 128) if interpret else (8, 8, 4096, 128)
         q = rng.uniform(-1 / 8, 1 / 8, (B, H, D)).astype(np.float32)
         k = jnp.asarray(rng.uniform(-1.0, 1.0, (B, T, D)), jnp.bfloat16)
@@ -412,16 +553,60 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         o, _, _ = PS.ragged_mqa_fn(jnp.asarray(q), k, v, jnp.asarray(lens), block_size=256, interpret=interpret)
         ref = _ref_ragged_mqa(q, np.asarray(k.astype(jnp.float32)), np.asarray(v.astype(jnp.float32)), lens)
         err = float(np.abs(np.asarray(o, np.float64) - ref).max())
-        em = ExpModel(ue=Fr(1, 2**21), etae=Fr(2) ** -126)
         bound = float(
             online_normalized(
-                AttnShape(T, D, Fr(1, 8), Fr(1), Fr(1), Fr(1), "float32", "float32"),
+                AttnShape(
+                    T, D, Fr(1, 8), Fr(1), Fr(1), Fr(1), "float32", "float32",
+                    q_cast="float32", k_cast="float32", v_cast="float32",
+                    q_in_dtype="float32", k_in_dtype="float32", v_in_dtype="float32",
+                    qk_precision="highest", pv_precision="highest",
+                ),
                 em,
                 n_blocks=T // 256,
                 block=256,
+                div_model=dm,
             )["eps_abs"]
         )
-        return {"max_abs_err": err, "eps_bound": bound, "within_bound": bool(err <= bound)}
+        # Adversarial BUG-D01 Counterexample 1: 511/4096 and 509/4096 on T=4096.
+        q_adv = np.empty((1, 8, 128), dtype=np.float32)
+        q_adv[:, :, :64] = np.float32(511.0 / 4096.0)
+        q_adv[:, :, 64:] = np.float32(509.0 / 4096.0)
+        k_adv_np = np.empty((1, 4096, 128), dtype=np.float32)
+        k_adv_np[:, :2048, :64] = 1.0
+        k_adv_np[:, :2048, 64:] = -1.0
+        k_adv_np[:, 2048:, :64] = -1.0
+        k_adv_np[:, 2048:, 64:] = 1.0
+        v_adv_np = np.empty((1, 4096, 128), dtype=np.float32)
+        v_adv_np[:, :2048, :] = 1.0
+        v_adv_np[:, 2048:, :] = -1.0
+        k_adv = jnp.asarray(k_adv_np, jnp.bfloat16)
+        v_adv = jnp.asarray(v_adv_np, jnp.bfloat16)
+        lens_adv = np.array([4096], dtype=np.int32)
+        o_adv, _, _ = PS.ragged_mqa_fn(jnp.asarray(q_adv), k_adv, v_adv, jnp.asarray(lens_adv), block_size=256, interpret=interpret)
+        ref_adv = _ref_ragged_mqa(q_adv, np.asarray(k_adv.astype(jnp.float32)), np.asarray(v_adv.astype(jnp.float32)), lens_adv)
+        adv_err = float(np.abs(np.asarray(o_adv, np.float64) - ref_adv).max())
+        adv_bound = float(
+            online_normalized(
+                AttnShape(
+                    4096, 128, Fr(1, 8), Fr(1), Fr(1), Fr(1), "float32", "float32",
+                    q_cast="float32", k_cast="float32", v_cast="float32",
+                    q_in_dtype="float32", k_in_dtype="float32", v_in_dtype="float32",
+                    qk_precision="highest", pv_precision="highest",
+                ),
+                em,
+                n_blocks=16,
+                block=256,
+                div_model=dm,
+            )["eps_abs"]
+        )
+        return {
+            "max_abs_err": err,
+            "eps_bound": bound,
+            "adv_511_509_err": adv_err,
+            "adv_eps_bound": adv_bound,
+            "cal_source": cal.get("source", ""),
+            "within_bound": bool(err <= bound and adv_err <= adv_bound <= 0.001),
+        }
 
     if test_name == "gmm_with_existing_out_bound":
         M, K, N, G = 256, 256, 256, 4
@@ -433,7 +618,31 @@ def run_single_test(test_name: str, *, interpret: bool = False) -> dict[str, Any
         ref = _ref_gmm(np.asarray(lhs.astype(jnp.float32)), np.asarray(rhs.astype(jnp.float32)), gs)
         err = float(np.abs(np.asarray(o, np.float64) - ref).max())
         bound = float(gmm_roundoff(k_dim=K, tiles_k=2, lhs_abs=Fr(1), rhs_abs=Fr(1, 16), out_dtype="float32")["eps_abs"])
-        return {"max_abs_err": err, "eps_bound": bound, "within_bound": bool(err <= bound)}
+        # BUG-S01 partial-coverage test: gs = [64, 0, 0, 0], existing_out = full(42.0)
+        ex_p = jnp.full((M, N), 42.0, jnp.float32)
+        lhs_p = jnp.ones((M, K), jnp.bfloat16)
+        rhs_p = jnp.ones((G, K, N), jnp.bfloat16)
+        gs_p = np.array([64, 0, 0, 0], np.int32)
+        o_p = np.asarray(
+            PS.gmm_fn(lhs_p, rhs_p, jnp.asarray(gs_p), existing_out=ex_p, tiling=(128, 128, 128), interpret=interpret),
+            np.float32,
+        )
+        unvisited = o_p[128:256]
+        unvisited_has_nan = bool(np.isnan(unvisited).any())
+        unvisited_err = float(np.abs(unvisited.astype(np.float64) - 42.0).max()) if not unvisited_has_nan else float("inf")
+        tail_err = float(np.abs(o_p[64:128].astype(np.float64) - 42.0).max())
+        active_err = float(np.abs(o_p[0:64].astype(np.float64) - float(K)).max())
+        return {
+            "max_abs_err": err,
+            "eps_bound": bound,
+            "partial_unvisited_has_nan": unvisited_has_nan,
+            "partial_unvisited_max_abs_err": unvisited_err,
+            "partial_tile0_tail_max_abs_err": tail_err,
+            "partial_tile0_active_max_abs_err": active_err,
+            "within_bound": bool(
+                err <= bound and not unvisited_has_nan and unvisited_err == 0.0 and tail_err == 0.0 and active_err == 0.0
+            ),
+        }
 
     # ---------- 3. Negative bug reproductions on real TPU v6e hardware ----------
     if test_name == "bug_flash_odd_block_q":
@@ -599,6 +808,7 @@ def _env_summary() -> dict[str, Any]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=HERE / "results_v6e.json", help="Output JSON path")
+    ap.add_argument("--calibration", type=Path, default=None, help="Optional TPU calibration JSON fed into Level D bounds")
     ap.add_argument("--isolated", action="store_true", help="Run each test in its own subprocess (protects against BoundsCheck halts)")
     ap.add_argument("--skip-oob-halts", action="store_true", help="Skip OOB tests that may trigger TPU hardware BoundsCheck core halts")
     ap.add_argument("--interpret", action="store_true", help="Run Pallas kernels in CPU interpret mode (dry-run without TPU)")
@@ -614,7 +824,10 @@ def main() -> None:
 
     if args.one is not None:
         try:
-            payload = {"ok": True, **run_single_test(args.one, interpret=args.interpret)}
+            payload = {
+                "ok": True,
+                **run_single_test(args.one, interpret=args.interpret, calibration_path=args.calibration),
+            }
         except Exception as e:
             payload = {
                 "ok": False,
@@ -651,47 +864,67 @@ def main() -> None:
         "interpret": bool(args.interpret),
     }
 
+    # If no explicit --calibration is passed, persist live calibration tests as they run and feed them
+    # into all subsequent Level D bound checks within the same invocation (BUG-D09).
+    cal_keys = {"exp_calibration", "exp2_calibration", "div_calibration", "rsqrt_calibration"}
+    active_cal: Path | None = args.calibration
+    tmp_cal_file: Path | None = None
+    if active_cal is None and any(k in selected for k in cal_keys):
+        fd, tmp_name = tempfile.mkstemp(prefix="pallaslean_live_cal_", suffix=".json")
+        os.close(fd)
+        tmp_cal_file = Path(tmp_name)
+        active_cal = tmp_cal_file
+        tmp_cal_file.write_text(json.dumps(results, indent=2, default=str) + "\n")
+
     print(
         f"=== TPU v6e Hardware Validation ({results['env']['device_kind']} x{results['env']['device_count']}, "
         f"mode={results['mode']}, interpret={args.interpret}, {len(selected)} tests) ===",
         flush=True,
     )
 
-    for tname in selected:
-        tt0 = time.monotonic()
-        if args.isolated:
-            cmd = [sys.executable, str(Path(__file__).resolve()), "--one", tname]
-            if args.interpret:
-                cmd.append("--interpret")
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-            parsed = None
-            for line in reversed(p.stdout.splitlines()):
-                if line.startswith("__VAL_JSON__"):
-                    parsed = json.loads(line[len("__VAL_JSON__") :])
-                    break
-            if parsed is None:
-                parsed = {
-                    "ok": False,
-                    "rc": p.returncode,
-                    "error": (p.stderr.strip() or p.stdout.strip())[-1200:],
-                }
-            parsed["seconds"] = round(time.monotonic() - tt0, 2)
-            results[tname] = parsed
-        else:
-            try:
-                results[tname] = {
-                    "ok": True,
-                    **run_single_test(tname, interpret=args.interpret),
-                    "seconds": round(time.monotonic() - tt0, 2),
-                }
-            except Exception as e:
-                results[tname] = {
-                    "ok": False,
-                    "error": f"{type(e).__name__}: {e}"[:2000],
-                    "trace": traceback.format_exc()[-2000:],
-                    "seconds": round(time.monotonic() - tt0, 2),
-                }
-        print(f"  {tname:32s} {json.dumps(results[tname], default=str)[:450]}", flush=True)
+    try:
+        for tname in selected:
+            tt0 = time.monotonic()
+            if args.isolated:
+                cmd = [sys.executable, str(Path(__file__).resolve()), "--one", tname]
+                if args.interpret:
+                    cmd.append("--interpret")
+                if active_cal is not None and active_cal.is_file():
+                    cmd.extend(["--calibration", str(active_cal)])
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                parsed = None
+                for line in reversed(p.stdout.splitlines()):
+                    if line.startswith("__VAL_JSON__"):
+                        parsed = json.loads(line[len("__VAL_JSON__") :])
+                        break
+                if parsed is None:
+                    parsed = {
+                        "ok": False,
+                        "rc": p.returncode,
+                        "error": (p.stderr.strip() or p.stdout.strip())[-1200:],
+                    }
+                parsed["seconds"] = round(time.monotonic() - tt0, 2)
+                results[tname] = parsed
+            else:
+                try:
+                    results[tname] = {
+                        "ok": True,
+                        **run_single_test(tname, interpret=args.interpret, calibration_path=active_cal),
+                        "seconds": round(time.monotonic() - tt0, 2),
+                    }
+                except Exception as e:
+                    results[tname] = {
+                        "ok": False,
+                        "error": f"{type(e).__name__}: {e}"[:2000],
+                        "trace": traceback.format_exc()[-2000:],
+                        "seconds": round(time.monotonic() - tt0, 2),
+                    }
+            if tmp_cal_file is not None and tname in cal_keys:
+                tmp_cal_file.write_text(json.dumps(results, indent=2, default=str) + "\n")
+            print(f"  {tname:32s} {json.dumps(results[tname], default=str)[:450]}", flush=True)
+    finally:
+        if tmp_cal_file is not None and tmp_cal_file.exists():
+            tmp_cal_file.unlink()
 
     results["total_seconds"] = round(time.monotonic() - t0, 2)
     args.out.parent.mkdir(parents=True, exist_ok=True)

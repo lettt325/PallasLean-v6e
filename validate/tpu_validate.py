@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import sys
 import traceback
 import types
@@ -37,7 +38,18 @@ def load(name, path):
 def stub(name, **attrs):
     parts = name.split(".")
     for i in range(1, len(parts) + 1):
-        sys.modules.setdefault(".".join(parts[:i]), types.ModuleType(".".join(parts[:i])))
+        full = ".".join(parts[:i])
+        mod = sys.modules.get(full)
+        if mod is None:
+            mod = types.ModuleType(full)
+            if i < len(parts):
+                mod.__path__ = []
+            sys.modules[full] = mod
+        elif i < len(parts) and not hasattr(mod, "__path__"):
+            mod.__path__ = []
+        if i > 1:
+            parent = sys.modules[".".join(parts[: i - 1])]
+            setattr(parent, parts[i - 1], mod)
     for k, v in attrs.items():
         setattr(sys.modules[name], k, v)
 
@@ -81,7 +93,9 @@ def main():
     ra = load("ra", f"{a.src}/src/MaxText/kernels/attention/ragged_attention.py")
     mb = load("mb", f"{a.src}/src/MaxText/kernels/megablox/backend.py")
     sj_common = load("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.common", f"{a.src}/sgl_jax/common.py")
-    stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=sj_common)
+    tbs_path = f"{a.src}/sgl_jax/tuned_block_sizes.py"
+    sj_tbs = load("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.tuned_block_sizes", tbs_path) if os.path.exists(tbs_path) else None
+    stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=sj_common, tuned_block_sizes=sj_tbs)
     sj_gmm = load("sj_gmm", f"{a.src}/sgl_jax/gmm.py")
     rng = np.random.default_rng(0)
 
@@ -294,7 +308,9 @@ def main():
         lhs_np[:, 256:] = 0.0  # b_i = 1 contributes 0.0
         lhs = jnp.asarray(lhs_np, jnp.bfloat16)
         rhs = jnp.ones((G, N, K), jnp.bfloat16)  # transpose_rhs=True
-        gs = jnp.array([64, 64, 64, 64], jnp.int32)
+        # Use gs = [128, 128, 0, 0] so group 0 fills tile 0 and group 1 fills tile 1 (first_time=True),
+        # ensuring b_i=1, k_i=0 wipes b_i=0 back to 10.0 on both tiles (got_mean == 10.0).
+        gs = jnp.array([128, 128, 0, 0], jnp.int32)
         rs = jnp.ones((G, 2, 1, N), jnp.float32)
         ex = jnp.full((M, N), 10.0, jnp.float32)
         out = np.asarray(

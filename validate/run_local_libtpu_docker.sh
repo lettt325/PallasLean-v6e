@@ -31,6 +31,9 @@ cp "$SGL/sglang_tpu/kimi_attn_residual.py" bundle/src/sglang_tpu/
 cp "$MXT/src/MaxText/kernels/attention/ragged_attention.py" bundle/src/src/MaxText/kernels/attention/
 cp "$MXT/src/MaxText/kernels/megablox/backend.py" bundle/src/src/MaxText/kernels/megablox/
 cp "$SGL_JAX/python/sgl_jax/srt/kernels/gmm/megablox_gmm_kernel/common.py" bundle/src/sgl_jax/
+if [[ -f "$SGL_JAX/python/sgl_jax/srt/kernels/gmm/megablox_gmm_kernel/tuned_block_sizes.py" ]]; then
+  cp "$SGL_JAX/python/sgl_jax/srt/kernels/gmm/megablox_gmm_kernel/tuned_block_sizes.py" bundle/src/sgl_jax/
+fi
 cp "$SGL_JAX/python/sgl_jax/srt/kernels/gmm/megablox_gmm_kernel/gmm.py" bundle/src/sgl_jax/
 cp "$SGL_JAX/python/sgl_jax/srt/kernels/update_kv_cache/update_kv_cache.py" bundle/src/sgl_jax/
 cp -R ../frontend/tpuverify bundle/frontend/

@@ -50,10 +50,23 @@ def load_mod(name: str, path: str):
 
 def stub(name: str, **attrs):
     parts = name.split(".")
+    parent = None
     for i in range(1, len(parts) + 1):
-        sys.modules.setdefault(".".join(parts[:i]), types.ModuleType(".".join(parts[:i])))
+        full = ".".join(parts[:i])
+        mod = sys.modules.get(full)
+        if mod is None:
+            mod = types.ModuleType(full)
+            if i < len(parts):
+                mod.__path__ = []
+            sys.modules[full] = mod
+        elif i < len(parts) and not hasattr(mod, "__path__"):
+            mod.__path__ = []
+        if parent is not None:
+            setattr(parent, parts[i - 1], mod)
+        parent = mod
+    target_mod = sys.modules[name]
     for k, v in attrs.items():
-        setattr(sys.modules[name], k, v)
+        setattr(target_mod, k, v)
 
 
 def main():
@@ -81,7 +94,7 @@ def main():
     from jax.experimental import pallas as pl
     from jax.experimental.topologies import get_topology_desc
     import numpy as np
-    from tpuverify.llo_verify import parse_final_bundles
+    from tpuverify.llo_verify import collect_llo_summaries
 
     S = jax.ShapeDtypeStruct
     F32_MASK = -0.7 * float(jnp.finfo(jnp.float32).max)
@@ -111,7 +124,13 @@ def main():
     ra = load_mod("ra", f"{a.src}/src/MaxText/kernels/attention/ragged_attention.py")
     mb = load_mod("mb", f"{a.src}/src/MaxText/kernels/megablox/backend.py")
     sj_common = load_mod("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.common", f"{a.src}/sgl_jax/common.py")
-    stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=sj_common)
+    tbs_path = a.src / "sgl_jax/tuned_block_sizes.py"
+    if tbs_path.is_file():
+        sj_tbs = load_mod("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.tuned_block_sizes", str(tbs_path))
+    else:
+        stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.tuned_block_sizes")
+        sj_tbs = sys.modules["sgl_jax.srt.kernels.gmm.megablox_gmm_kernel.tuned_block_sizes"]
+    stub("sgl_jax.srt.kernels.gmm.megablox_gmm_kernel", common=sj_common, tuned_block_sizes=sj_tbs)
     sj_gmm = load_mod("sj_gmm", f"{a.src}/sgl_jax/gmm.py")
     sj_ukv = load_mod("sj_ukv", f"{a.src}/sgl_jax/update_kv_cache.py")
 
@@ -200,12 +219,10 @@ def main():
                 lowered = jax.jit(fn, in_shardings=(sharding,) * len(inputs)).lower(*inputs)
                 compiled = lowered.compile()
                 dt = round(time.monotonic() - t0, 3)
-                new_finals = sorted(
-                    f for f in (out / "llo").rglob("*final*.txt")
-                    if "schedule-analysis" not in f.name and f not in seen_llo
-                )
-                seen_llo.update(new_finals)
-                summaries = [parse_final_bundles(name, f)._asdict() for f in new_finals]
+                summaries = [
+                    s._asdict()
+                    for s in collect_llo_summaries(name, out / "llo", seen=seen_llo)
+                ]
                 results["kernels"][name] = {
                     "ok": True,
                     "compile_seconds": dt,

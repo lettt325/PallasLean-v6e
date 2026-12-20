@@ -24,6 +24,74 @@ def _sign(e):
     return None
 
 
+class SymMax(sp.Function):
+    """Exact real maximum over operands (distinct from `SymMin`)."""
+
+    @classmethod
+    def eval(cls, *args):
+        flat = []
+        seen = set()
+        num_best = None
+        for a in args:
+            a = sp.sympify(a)
+            items = a.args if isinstance(a, SymMax) else (a,)
+            for x in items:
+                if x is sp.oo:
+                    return sp.oo
+                if x is -sp.oo:
+                    continue
+                if x.is_number and x.is_real:
+                    if num_best is None or bool(x > num_best):
+                        num_best = x
+                elif x not in seen:
+                    seen.add(x)
+                    flat.append(x)
+        if num_best is not None:
+            flat.append(num_best)
+        if not flat:
+            return -sp.oo
+        if len(flat) == 1:
+            return flat[0]
+        ordered = tuple(sorted(flat, key=sp.default_sort_key))
+        if ordered != args:
+            return cls(*ordered)
+        return None
+
+
+class SymMin(sp.Function):
+    """Exact real minimum over operands (distinct from `SymMax`)."""
+
+    @classmethod
+    def eval(cls, *args):
+        flat = []
+        seen = set()
+        num_best = None
+        for a in args:
+            a = sp.sympify(a)
+            items = a.args if isinstance(a, SymMin) else (a,)
+            for x in items:
+                if x is -sp.oo:
+                    return -sp.oo
+                if x is sp.oo:
+                    continue
+                if x.is_number and x.is_real:
+                    if num_best is None or bool(x < num_best):
+                        num_best = x
+                elif x not in seen:
+                    seen.add(x)
+                    flat.append(x)
+        if num_best is not None:
+            flat.append(num_best)
+        if not flat:
+            return sp.oo
+        if len(flat) == 1:
+            return flat[0]
+        ordered = tuple(sorted(flat, key=sp.default_sort_key))
+        if ordered != args:
+            return cls(*ordered)
+        return None
+
+
 class SymDom:
     def __init__(self):
         self._max = {}
@@ -39,6 +107,8 @@ class SymDom:
         if kind == "int":
             return int(v)
         v = float(v)
+        if math.isnan(v):
+            raise Unresolved("NaN float literal")
         if math.isinf(v):
             return sp.oo if v > 0 else -sp.oo
         return sp.Rational(Fraction(v))
@@ -120,20 +190,21 @@ class SymDom:
             return a[0] / a[1]
         if name == "rem": return int(math.fmod(a[0], a[1]))
         if name in ("max", "min"):
-            if all(isinstance(x, (int, float)) or (isinstance(x, sp.Basic) and x.is_number) for x in a):
+            if all(isinstance(x, int) and not isinstance(x, bool) for x in a):
                 return (max if name == "max" else min)(a[0], a[1])
-            key = (name, a[0], a[1])
-            if key not in self._max:
-                self._max[key] = self.fresh("M")
-            return self._max[key]
+            return (SymMax if name == "max" else SymMin)(a[0], a[1])
         if name in ("eq", "ne", "lt", "le", "gt", "ge"):
             return self._cmp(name, a[0], a[1])
         if name == "exp": return sp.exp(a[0])
+        if name == "exp2": return sp.Integer(2) ** a[0]
+        if name == "log": return sp.log(a[0])
+        if name == "log2": return sp.log(a[0], 2)
         if name == "sqrt": return sp.sqrt(a[0])
         if name == "rsqrt": return sp.Integer(1) / sp.sqrt(a[0])
         if name == "logistic": return sp.Integer(1) / (sp.Integer(1) + sp.exp(-a[0]))
         if name == "and": return a[0] and a[1] if kind == "bool" else a[0] & a[1]
         if name == "or": return a[0] or a[1] if kind == "bool" else a[0] | a[1]
+        if name == "xor": return (a[0] ^ a[1]) if kind == "bool" else (a[0] ^ a[1])
         if name == "not": return (not a[0]) if kind == "bool" else ~a[0]
         if name == "abs": return abs(a[0])
         if name == "integer_pow": return a[0] ** a[1]
@@ -143,10 +214,11 @@ class SymDom:
         terms = [full(r) for r in it]
         if kind == "sum":
             return sp.Add(*terms)
-        key = (kind, tuple(terms))
-        if key not in self._max:
-            self._max[key] = self.fresh("M")
-        return self._max[key]
+        if kind == "max":
+            return SymMax(*terms)
+        if kind == "min":
+            return SymMin(*terms)
+        raise Unresolved(f"sym reduce {kind}")
 
     def dot(self, term, it, n, eqn, idx):
         out = []
@@ -158,5 +230,12 @@ class SymDom:
     def cond_index(self, v, n):
         return max(0, min(n - 1, int(v)))
 
-    def eq_index(self, v, k):
+    def eq_index(self, v, k, n=None):
+        if n is not None:
+            if n == 1:
+                return True
+            if k <= 0:
+                return v <= 0
+            if k >= n - 1:
+                return v >= n - 1
         return v == k

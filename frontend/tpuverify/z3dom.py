@@ -10,9 +10,11 @@ from .interp import Unresolved
 
 
 def _real_lit(v):
-    if isinstance(v, float) and math.isinf(v):
-        return z3.Real("NEG_INF" if v < 0 else "POS_INF")
-    return z3.RealVal(Fraction(v).limit_denominator(10**30) if isinstance(v, float) else v)
+    if isinstance(v, float):
+        if math.isnan(v) or math.isinf(v):
+            raise Unresolved(f"non-finite float literal {v!r} cannot be represented in Z3 RealSort")
+        return z3.RealVal(Fraction(v))
+    return z3.RealVal(v)
 
 
 def tdiv(a, b):
@@ -120,17 +122,44 @@ class Z3Dom:
         if name == "le": return a[0] <= a[1]
         if name == "gt": return a[0] > a[1]
         if name == "ge": return a[0] >= a[1]
-        if name == "and": return z3.And(a[0], a[1]) if kind == "bool" else self.fn("band", 2, z3.IntSort())(a[0], a[1])
-        if name == "or": return z3.Or(a[0], a[1]) if kind == "bool" else self.fn("bor", 2, z3.IntSort())(a[0], a[1])
-        if name == "not": return z3.Not(a[0]) if kind == "bool" else -a[0] - 1
+        if name == "and": return z3.And(a[0], a[1]) if kind == "bool" else self.fn("band", 2, z3.IntSort())(self._i(a[0]), self._i(a[1]))
+        if name == "or": return z3.Or(a[0], a[1]) if kind == "bool" else self.fn("bor", 2, z3.IntSort())(self._i(a[0]), self._i(a[1]))
+        if name == "xor": return z3.Xor(a[0], a[1]) if kind == "bool" else self.fn("bxor", 2, z3.IntSort())(self._i(a[0]), self._i(a[1]))
+        if name == "not": return z3.Not(a[0]) if kind == "bool" else -self._i(a[0]) - 1
+        if name in ("shift_left", "shift_right_logical", "shift_right_arithmetic"):
+            lhs, rhs = self._i(a[0]), self._i(a[1])
+            s_rhs = z3.simplify(rhs)
+            if z3.is_int_value(s_rhs):
+                sh = s_rhs.as_long()
+                if 0 <= sh < 64:
+                    factor = z3.IntVal(1 << sh)
+                    if name == "shift_left":
+                        return lhs * factor
+                    if name == "shift_right_arithmetic":
+                        return lhs / factor
+                    # logical right shift matches floor/trunc div for non-negative integers
+                    return z3.If(
+                        lhs >= 0,
+                        lhs / factor,
+                        self.fn(name, 2, z3.IntSort())(lhs, rhs),
+                    )
+            return self.fn(name, 2, z3.IntSort())(lhs, rhs)
         if name == "exp": return self.exp(a[0])
         if name == "abs": return z3.If(a[0] >= 0, a[0], -a[0])
         if name == "integer_pow":
-            out = 1
-            for _ in range(a[1]):
+            exp = int(a[1])
+            if exp == 0:
+                return self.lit(1, kind)
+            out = a[0]
+            for _ in range(abs(exp) - 1):
                 out = out * a[0]
+            if exp < 0:
+                if kind == "int":
+                    return tdiv(self.lit(1, "int"), out)
+                return z3.RealVal(1) / out
             return out
-        f = z3.Function(f"{name}_{self.tag}", *([z3.RealSort()] * len(a)), z3.RealSort())
+        sort = z3.BoolSort() if kind == "bool" else (z3.IntSort() if kind == "int" else z3.RealSort())
+        f = z3.Function(f"{name}_{self.tag}", *([sort] * len(a)), sort)
         return f(*a)
 
     def reduce(self, kind, full, it, n, eqn):
@@ -153,5 +182,13 @@ class Z3Dom:
             return max(0, min(n - 1, s.as_long()))
         return None
 
-    def eq_index(self, v, k):
-        return v == k
+    def eq_index(self, v, k, n=None):
+        vi = self._i(v)
+        if n is not None:
+            if n <= 1:
+                return z3.BoolVal(True)
+            if k <= 0:
+                return vi <= 0
+            if k >= n - 1:
+                return vi >= n - 1
+        return vi == k

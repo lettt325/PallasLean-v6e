@@ -35,12 +35,23 @@ class Arr:
         self._cache = {}
 
     def at(self, idx):
-        if all(isinstance(i, (int, np.integer)) for i in idx):
-            key = tuple(int(i) for i in idx)
-            hit = self._cache.get(key)
+        key = []
+        cacheable = True
+        for i in idx:
+            if isinstance(i, (int, np.integer)):
+                key.append(int(i))
+            elif hasattr(i, "get_id") and hasattr(i, "ctx"):
+                # Safe, collision-free AST-identity cache key for Z3 expressions (avoids symbolic __eq__).
+                key.append(("z3", i.get_id()))
+            else:
+                cacheable = False
+                break
+        if cacheable:
+            tkey = tuple(key)
+            hit = self._cache.get(tkey)
             if hit is None:
-                hit = self.fn(key)
-                self._cache[key] = hit
+                hit = self.fn(tuple(idx))
+                self._cache[tkey] = hit
             return hit
         return self.fn(tuple(idx))
 
@@ -151,9 +162,10 @@ class Interp:
             return self.run(sub, ins)
         if name == "run_scoped":
             sub = p["jaxpr"]
+            sub_consts = tuple(getattr(sub, "consts", ()) or ())
             if hasattr(sub, "jaxpr"):
                 sub = sub.jaxpr
-            env = {cv: a for cv, a in zip(sub.constvars, ins)}
+            env = {cv: a for cv, a in zip(sub.constvars, ins if len(ins) == len(sub.constvars) else list(sub_consts) + list(ins))}
             alloc_refs = []
             for iv in sub.invars:
                 inner = getattr(iv.aval, "inner_aval", iv.aval)
@@ -161,7 +173,27 @@ class Interp:
                 dt = getattr(inner, "dtype", np.float32)
                 try:
                     k = _kind(dt)
-                    val = const_arr(shp, dom.lit(0, k), dt)
+                    if hasattr(dom, "fn") and dom.__class__.__name__ == "Z3Dom":
+                        import z3
+                        sort = z3.BoolSort() if k == "bool" else (z3.IntSort() if k == "int" else z3.RealSort())
+                        uf = dom.fn(f"uninit_{id(iv)}", len(shp), sort)
+
+                        def _u_z3(idx, uf=uf, dom=dom, shp=shp, iv=iv, sort=sort):
+                            if not shp:
+                                return dom.fresh(f"uninit_{iv}", sort)
+                            return uf(*[dom._i(i) for i in idx])
+
+                        if not shp:
+                            c = dom.fresh(f"uninit_{iv}", sort)
+                            val = const_arr(shp, c, dt)
+                        else:
+                            val = Arr(shp, _u_z3, dt)
+                    elif hasattr(dom, "fresh"):
+                        def _u_sym(idx, dom=dom, iv=iv):
+                            return dom.fresh(f"uninit_{iv}_" + "_".join(map(str, idx)))
+                        val = Arr(shp, _u_sym, dt)
+                    else:
+                        raise Unresolved(f"uninitialized run_scoped ref {iv}")
                 except TypeError:
                     # Non-numeric ref such as `SemaphoreType.DMA`
                     val = const_arr(shp, None, dt)
@@ -214,10 +246,39 @@ class Interp:
         if name == "reshape":
             x = ins[0]
             out_shape = outs_avals[0].shape
+            dims = p.get("dimensions")
+            if dims is not None:
+                inv = np.argsort(dims)
+                x_shape = tuple(x.shape[d] for d in dims)
+                src = Arr(x_shape, lambda idx, x=x, inv=inv: x.at(tuple(idx[i] for i in inv)), x.dtype)
+            else:
+                src = x
+                x_shape = x.shape
 
-            def f(idx, x=x, out_shape=out_shape):
-                flat = int(np.ravel_multi_index(tuple(int(i) for i in idx), out_shape)) if out_shape else 0
-                return x.at(tuple(int(i) for i in np.unravel_index(flat, x.shape)) if x.shape else ())
+            def _ravel(idx, shp):
+                flat = 0
+                stride = 1
+                for i, s in zip(reversed(idx), reversed(shp)):
+                    flat = dom.iadd(flat, dom.imul(i, stride))
+                    stride *= s
+                return flat
+
+            def _unravel(flat, shp):
+                if not shp:
+                    return ()
+                rem = flat
+                rev = []
+                for s in reversed(shp):
+                    rev.append(dom.imod(rem, s))
+                    rem = dom.op("div", [rem, dom.lit(s, "int")], "int", eqn)
+                return tuple(reversed(rev))
+
+            def f(idx, src=src, out_shape=out_shape, x_shape=x_shape):
+                if all(isinstance(i, (int, np.integer)) for i in idx):
+                    flat = int(np.ravel_multi_index(tuple(int(i) for i in idx), out_shape)) if out_shape else 0
+                    return src.at(tuple(int(i) for i in np.unravel_index(flat, x_shape)) if x_shape else ())
+                flat = _ravel(idx, out_shape) if out_shape else dom.lit(0, "int")
+                return src.at(_unravel(flat, x_shape))
             return [Arr(out_shape, f, x.dtype)]
         if name == "slice":
             x = ins[0]
@@ -258,14 +319,31 @@ class Interp:
                 offsets.append((acc_off, acc_off + a.shape[dim], a))
                 acc_off += a.shape[dim]
 
-            def f(idx, offsets=offsets, dim=dim):
-                coord = int(idx[dim])
-                for lo, hi, arr in offsets:
-                    if lo <= coord < hi:
+            def f(idx, offsets=offsets, dim=dim, eqn=eqn):
+                coord = idx[dim]
+                if isinstance(coord, (int, np.integer)):
+                    ci = int(coord)
+                    for lo, hi, arr in offsets:
+                        if lo <= ci < hi:
+                            sub_idx = list(idx)
+                            sub_idx[dim] = ci - lo
+                            return arr.at(tuple(sub_idx))
+                    raise IndexError(f"concatenate index {ci} out of range")
+                if not offsets:
+                    raise IndexError("concatenate over zero arrays")
+                res = None
+                for lo, hi, arr in reversed(offsets):
+                    def _thunk(lo=lo, arr=arr):
                         sub_idx = list(idx)
-                        sub_idx[dim] = coord - lo
+                        sub_idx[dim] = dom.iadd(coord, -lo)
                         return arr.at(tuple(sub_idx))
-                raise IndexError(f"concatenate index {coord} out of range")
+                    if res is None:
+                        res = _thunk()
+                    else:
+                        cond = dom.op("lt", [coord, dom.lit(hi, "int")], "bool", eqn)
+                        prev = res
+                        res = dom.select(cond, [lambda p=prev: p, _thunk], "bool")
+                return res
             return [Arr(out_shape, f, outs_avals[0].dtype)]
         if name == "convert_element_type":
             x = ins[0]
@@ -348,19 +426,22 @@ class Interp:
     def _view(self, shape, indexers):
         """Map an output index of a ref view to the underlying ref index."""
         mappers = []
-        cur_shape = tuple(shape)
+        cur_shape = list(shape)
         for ix in indexers:
             spec = []
             out_shape = []
             for dim_ix in ix.indices:
                 if isinstance(dim_ix, stix.Slice):
                     start = self._as_index(dim_ix.start)
-                    spec.append(("slice", start, int(dim_ix.stride)))
-                    out_shape.append(int(dim_ix.size))
+                    size = int(dim_ix.size)
+                    stride = int(dim_ix.stride)
+                    spec.append(("slice", start, stride, size))
+                    out_shape.append(size)
                 else:
                     spec.append(("int", self._as_index(dim_ix)))
+            out_shape.extend(cur_shape[len(ix.indices):])
             mappers.append(spec)
-            cur_shape = tuple(out_shape)
+            cur_shape = out_shape
 
         def to_ref(idx):
             for spec in reversed(mappers):
@@ -375,7 +456,43 @@ class Interp:
                 idx = tuple(full)
             return idx
 
-        return to_ref, cur_shape if indexers else tuple(shape)
+        return to_ref, tuple(cur_shape) if indexers else tuple(shape)
+
+    def _match_mappers(self, idx, mappers):
+        """Invert chained NDIndexers symbolically: return (cond_list, out_idx)."""
+        conds = []
+        cur = tuple(idx)
+        for spec in mappers:
+            nxt = []
+            for d, s in enumerate(spec):
+                c = cur[d]
+                if s[0] == "int":
+                    conds.append(self.dom.op("eq", [c, self.dom.index(s[1])], "bool", None))
+                else:
+                    start, stride, size = s[1], s[2], s[3]
+                    if stride <= 0:
+                        raise Unresolved(f"non-positive slice stride {stride}")
+                    if stride == 1:
+                        off = c if (isinstance(start, (int, np.integer)) and int(start) == 0) else self.dom.iadd(c, self.dom.imul(self.dom.index(start), -1))
+                        conds.append(self.dom.op("ge", [off, self.dom.lit(0, "int")], "bool", None))
+                        conds.append(self.dom.op("lt", [off, self.dom.lit(size, "int")], "bool", None))
+                        nxt.append(off)
+                    else:
+                        off = c if (isinstance(start, (int, np.integer)) and int(start) == 0) else self.dom.iadd(c, self.dom.imul(self.dom.index(start), -1))
+                        conds.append(self.dom.op("ge", [off, self.dom.lit(0, "int")], "bool", None))
+                        conds.append(self.dom.op("lt", [off, self.dom.lit(size * stride, "int")], "bool", None))
+                        conds.append(
+                            self.dom.op(
+                                "eq",
+                                [self.dom.imod(off, stride), self.dom.lit(0, "int")],
+                                "bool",
+                                None,
+                            )
+                        )
+                        nxt.append(self.dom.op("div", [off, self.dom.lit(stride, "int")], "int", None))
+            nxt.extend(cur[len(spec):])
+            cur = tuple(nxt)
+        return conds, cur
 
     def _as_index(self, v):
         if isinstance(v, Arr):
@@ -414,11 +531,35 @@ class Interp:
             return
         to_ref, _ = self._view(contents.shape, indexers)
         out_shape = self._out_shape(contents.shape, indexers)
-        # Only static slices / concrete ints are supported for writes.
+        mappers = []
+        for ix in indexers:
+            spec = []
+            for dim_ix in ix.indices:
+                if isinstance(dim_ix, stix.Slice):
+                    spec.append(("slice", self._as_index(dim_ix.start), int(dim_ix.stride), int(dim_ix.size)))
+                else:
+                    spec.append(("int", self._as_index(dim_ix)))
+            mappers.append(spec)
+        old = contents
+        if self.dom.__class__.__name__ == "Z3Dom":
+            import z3
+
+            def f_z3(idx, old=old, mappers=mappers, val=val):
+                conds, out_idx = self._match_mappers(idx, mappers)
+                pred = z3.And(*conds) if conds else z3.BoolVal(True)
+                spred = z3.simplify(pred)
+                if z3.is_true(spred):
+                    return val.at(out_idx) if val.shape else val.scalar()
+                if z3.is_false(spred):
+                    return old.at(idx)
+                return z3.If(pred, val.at(out_idx) if val.shape else val.scalar(), old.at(idx))
+
+            ref.contents = Arr(contents.shape, f_z3, contents.dtype)
+            return
+        # Concrete fast path for non-Z3 domains (e.g. SymDom).
         region = {}
         for out_idx in itertools.product(*[range(s) for s in out_shape]):
             region[tuple(int(i) for i in self.dom.concrete(to_ref(out_idx)))] = out_idx
-        old = contents
 
         def f(idx, old=old, region=region, val=val):
             hit = region.get(tuple(idx))
@@ -429,15 +570,20 @@ class Interp:
 
     # ---- control flow ----
     def _cond(self, eqn, ins):
-        idx = self.dom.cond_index(ins[0].scalar(), len(eqn.params["branches"]))
+        n_br = len(eqn.params["branches"])
+        idx = self.dom.cond_index(ins[0].scalar(), n_br)
         if idx is None and self.cond_choice is not None:
             idx = self.cond_choice(eqn, ins[0].scalar())
         if idx is None:
             raise Unresolved(f"cond index {ins[0].scalar()}")
         branch = eqn.params["branches"][idx]
         pushed = False
-        if self.dom.cond_index(ins[0].scalar(), len(eqn.params["branches"])) is None:
-            self.path.append(self.dom.eq_index(ins[0].scalar(), idx))
+        if self.dom.cond_index(ins[0].scalar(), n_br) is None:
+            try:
+                pred = self.dom.eq_index(ins[0].scalar(), idx, n_br)
+            except TypeError:
+                pred = self.dom.eq_index(ins[0].scalar(), idx)
+            self.path.append(pred)
             pushed = True
         try:
             return self.run(branch, ins[1:])

@@ -52,7 +52,7 @@ def ragged_score(block=256, dh=128):
         Q, K = ufs["q"], ufs["k"]
         gj = p[1] * block + j
         dot = z3.Sum([Q(p[0], i, e) * K(p[0], gj, e) for e in range(dh)])
-        return dot + z3.If(ragged_keep(ctx, p, i, gj), z3.RealVal(0), _real_lit(F32_MASK))
+        return z3.If(ragged_keep(ctx, p, i, gj), dot, _real_lit(F32_MASK))
     return spec
 
 
@@ -73,5 +73,5 @@ def flash_score(block_q=128, block_k=128, dh=128, scale=0.125, causal=True):
         s = dot * sc
         if not causal:
             return s
-        return s + z3.If(gj <= gi, z3.RealVal(0), _real_lit(F32_MASK))
+        return z3.If(gj <= gi, s, _real_lit(F32_MASK))
     return spec

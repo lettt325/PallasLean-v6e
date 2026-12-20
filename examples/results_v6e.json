@@ -8,17 +8,17 @@
     "smem_capacity_bytes": 1048576,
     "num_accumulators": 0
   },
-  "seconds": 30.9,
+  "seconds": 56.9,
   "counts": {
-    "PROVED": 265,
-    "N/A": 13,
+    "PROVED": 274,
+    "N/A": 15,
     "WARN": 1,
-    "FAILED": 7
+    "FAILED": 8
   },
   "lean_certificates": {
     "status": "PROVED",
     "file": "PallasLean/Certificates.lean",
-    "seconds": 2.6,
+    "seconds": 11.3,
     "stderr": ""
   },
   "results": [
@@ -285,7 +285,7 @@
       "kernel": "v6e.qk_norm_rope",
       "name": "v6e-vmem-budget",
       "status": "PROVED",
-      "detail": "VMEM 832.5 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory)",
+      "detail": "VMEM 833.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory)",
       "cex": null
     },
     {
@@ -299,7 +299,7 @@
       "kernel": "v6e.qk_norm_rope",
       "name": "C:rmsnorm-rope-exact",
       "status": "PROVED",
-      "detail": "q_out and k_out match RMSNorm + NeoX RoPE spec; V cols >= 768 untouched (Lean RoPERMSNorm)",
+      "detail": "all 4 Q heads, 2 K heads, 128 rows, 64 RoPE pairs match exact RMSNorm+RoPE; V cols >= 768 untouched (Lean RoPERMSNorm)",
       "cex": null
     },
     {
@@ -377,6 +377,20 @@
       "name": "v6e-no-accumulator",
       "status": "PROVED",
       "detail": "TPU v6e has 0 dedicated accumulator registers; kernel uses no accumulator memory space",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.flash_attn[single-step]",
+      "name": "C:single-step-scores",
+      "status": "PROVED",
+      "detail": "C:score[t=0]=PROVED",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.flash_attn[single-step]",
+      "name": "C:single-step-softmax",
+      "status": "PROVED",
+      "detail": "exact softmax(S - max(S)) @ V across all 128x128 elements",
       "cex": null
     },
     {
@@ -509,21 +523,21 @@
       "kernel": "v6e.flash_attn[causal,multi-block]",
       "name": "C:step[0, 1, 3, 1]",
       "status": "PROVED",
-      "detail": "l' and acc'*l' match the osState recurrence (rows [0, 127], cols [0, 127])",
+      "detail": "max + l' + acc' (e) proved across all rows/cols and 128 lanes",
       "cex": null
     },
     {
       "kernel": "v6e.flash_attn[causal,multi-block]",
-      "name": "C:step[0, 1, 3, 3]",
+      "name": "C:step@final[0, 1, 3, 3]",
       "status": "PROVED",
-      "detail": "l' and acc'*l' match the osState recurrence (rows [0, 127], cols [0, 127])",
+      "detail": "max + l' + acc' (e) proved across all rows/cols and 128 lanes",
       "cex": null
     },
     {
       "kernel": "v6e.flash_attn[causal,multi-block]",
       "name": "C:step@init[0, 1, 3, 0]",
       "status": "PROVED",
-      "detail": "l' and acc'*l' match the osState recurrence (rows [0, 127], cols [0, 127])",
+      "detail": "max + l' + acc' (e) proved across all rows/cols and 128 lanes",
       "cex": null
     },
     {
@@ -656,7 +670,7 @@
       "kernel": "v6e.flash_attn[causal,odd_block_q=129]",
       "name": "v6e-vmem-budget",
       "status": "PROVED",
-      "detail": "VMEM 450.5 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory)",
+      "detail": "VMEM 468.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 0 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory)",
       "cex": null
     },
     {
@@ -714,7 +728,7 @@
       "kernel": "v6e.flash_attn[causal,ab_oob]",
       "name": "in-bounds[ab]",
       "status": "FAILED",
-      "detail": "block index out of range",
+      "detail": "block index / slice out of range",
       "cex": {
         "grid": [
           0,
@@ -887,7 +901,7 @@
       "kernel": "v6e.ragged_mqa[requires_len>=256]",
       "name": "prefetch-bounds[0]",
       "status": "PROVED",
-      "detail": "3 reads",
+      "detail": "4 reads",
       "cex": null
     },
     {
@@ -1027,14 +1041,21 @@
       "kernel": "v6e.ragged_mqa[requires_len>=256]",
       "name": "C:step[3, 5]",
       "status": "PROVED",
-      "detail": "l' and acc'*l' match the osState recurrence (rows [0, 7], cols [0, 127])",
+      "detail": "max + l' + acc' (e) proved across all rows/cols and 128 lanes",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.ragged_mqa[requires_len>=256]",
+      "name": "C:step@final[3, 15]",
+      "status": "PROVED",
+      "detail": "max + l' + acc' (e) proved across all rows/cols and 128 lanes",
       "cex": null
     },
     {
       "kernel": "v6e.ragged_mqa[requires_len>=256]",
       "name": "C:step@init[3, 0]",
       "status": "PROVED",
-      "detail": "l' and acc'*l' match the osState recurrence (rows [0, 7], cols [0, 127])",
+      "detail": "max + l' + acc' (e) proved across all rows/cols and 128 lanes",
       "cex": null
     },
     {
@@ -1062,7 +1083,7 @@
       "kernel": "v6e.ragged_mqa[weak_requires_len>=0]",
       "name": "in-bounds[k]",
       "status": "FAILED",
-      "detail": "block index out of range",
+      "detail": "block index / slice out of range",
       "cex": {
         "grid": [
           2,
@@ -1087,7 +1108,7 @@
       "kernel": "v6e.ragged_mqa[weak_requires_len>=0]",
       "name": "in-bounds[v]",
       "status": "FAILED",
-      "detail": "block index out of range",
+      "detail": "block index / slice out of range",
       "cex": {
         "grid": [
           2,
@@ -1133,7 +1154,7 @@
       "kernel": "v6e.ragged_mqa[weak_requires_len>=0]",
       "name": "prefetch-bounds[0]",
       "status": "PROVED",
-      "detail": "3 reads",
+      "detail": "4 reads",
       "cex": null
     },
     {
@@ -1299,23 +1320,30 @@
     },
     {
       "kernel": "v6e.gmm[with_existing_out]",
-      "name": "prefetch-bounds[1]",
+      "name": "prefetch-bounds[0]",
       "status": "PROVED",
       "detail": "2 reads",
       "cex": null
     },
     {
       "kernel": "v6e.gmm[with_existing_out]",
+      "name": "prefetch-bounds[1]",
+      "status": "PROVED",
+      "detail": "3 reads",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.gmm[with_existing_out]",
       "name": "prefetch-bounds[2]",
       "status": "PROVED",
-      "detail": "5 reads",
+      "detail": "8 reads",
       "cex": null
     },
     {
       "kernel": "v6e.gmm[with_existing_out]",
       "name": "prefetch-bounds[3]",
       "status": "PROVED",
-      "detail": "1 reads",
+      "detail": "2 reads",
       "cex": null
     },
     {
@@ -1349,8 +1377,8 @@
     {
       "kernel": "v6e.gmm[with_existing_out]",
       "name": "coverage[out]",
-      "status": "PROVED",
-      "detail": "",
+      "status": "N/A",
+      "detail": "aliased to an input: unvisited blocks keep their value",
       "cex": null
     },
     {
@@ -1399,14 +1427,14 @@
       "kernel": "v6e.gmm[with_existing_out]",
       "name": "C:gmm-step@init[0, 0, 0]",
       "status": "PROVED",
-      "detail": "k_i=0 zeroes acc_scratch, adds LHS@RHS, and seeds out from existing_out",
+      "detail": "BlockSpec maps + k_i=0 zero acc, add LHS@RHS, seed out from existing_out across all 128x128",
       "cex": null
     },
     {
       "kernel": "v6e.gmm[with_existing_out]",
       "name": "C:gmm-step@final[0, 1, 1]",
       "status": "PROVED",
-      "detail": "k_i=K-1 updates rows in [group_start, group_end) with acc + LHS@RHS and preserves prior group rows (Lean GroupedMM)",
+      "detail": "BlockSpec maps + k_i=1 update rows in [g_start, g_end) and preserve prior rows across all 128x128",
       "cex": null
     },
     {
@@ -1432,23 +1460,30 @@
     },
     {
       "kernel": "v6e.gmm[no_existing_out]",
-      "name": "prefetch-bounds[1]",
+      "name": "prefetch-bounds[0]",
       "status": "PROVED",
       "detail": "2 reads",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.gmm[no_existing_out]",
+      "name": "prefetch-bounds[1]",
+      "status": "PROVED",
+      "detail": "3 reads",
       "cex": null
     },
     {
       "kernel": "v6e.gmm[no_existing_out]",
       "name": "prefetch-bounds[2]",
       "status": "PROVED",
-      "detail": "2 reads",
+      "detail": "3 reads",
       "cex": null
     },
     {
       "kernel": "v6e.gmm[no_existing_out]",
       "name": "prefetch-bounds[3]",
       "status": "PROVED",
-      "detail": "1 reads",
+      "detail": "2 reads",
       "cex": null
     },
     {
@@ -1502,9 +1537,14 @@
     {
       "kernel": "v6e.gmm[no_existing_out]",
       "name": "coverage[out]",
-      "status": "PROVED",
-      "detail": "",
-      "cex": null
+      "status": "FAILED",
+      "detail": "output block never written",
+      "cex": {
+        "block": [
+          1,
+          0
+        ]
+      }
     },
     {
       "kernel": "v6e.gmm[no_existing_out]",
@@ -1585,23 +1625,30 @@
     },
     {
       "kernel": "v6e.gmm[quant_midrun_reset]",
+      "name": "prefetch-bounds[0]",
+      "status": "PROVED",
+      "detail": "2 reads",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.gmm[quant_midrun_reset]",
       "name": "prefetch-bounds[1]",
       "status": "PROVED",
-      "detail": "3 reads",
+      "detail": "4 reads",
       "cex": null
     },
     {
       "kernel": "v6e.gmm[quant_midrun_reset]",
       "name": "prefetch-bounds[2]",
       "status": "PROVED",
-      "detail": "5 reads",
+      "detail": "8 reads",
       "cex": null
     },
     {
       "kernel": "v6e.gmm[quant_midrun_reset]",
       "name": "prefetch-bounds[3]",
       "status": "PROVED",
-      "detail": "1 reads",
+      "detail": "2 reads",
       "cex": null
     },
     {
@@ -1633,21 +1680,24 @@
       "cex": {
         "grid": [
           0,
-          0,
+          4,
           1,
           0
         ],
         "pred": [
           0,
-          0,
+          4,
           0,
           1
         ],
         "prefetch1": {
-          "0": 2
+          "0": 0,
+          "4": 2
         },
         "prefetch2": {
-          "0": 0
+          "0": 0,
+          "3": 0,
+          "4": 1
         },
         "prefetch3": {
           "0": 0
@@ -1657,8 +1707,8 @@
     {
       "kernel": "v6e.gmm[quant_midrun_reset]",
       "name": "coverage[out]",
-      "status": "PROVED",
-      "detail": "",
+      "status": "N/A",
+      "detail": "aliased to an input: unvisited blocks keep their value",
       "cex": null
     },
     {
@@ -1693,7 +1743,7 @@
       "kernel": "v6e.gmm[quant_midrun_reset]",
       "name": "v6e-vmem-budget",
       "status": "PROVED",
-      "detail": "VMEM 449.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 64 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory)",
+      "detail": "VMEM 456.0 KiB / 64 MiB scoped (128 MiB physical), SMEM 64 B / 1024 KiB (Lean PallasLean.fitsV6eScopedMemory)",
       "cex": null
     },
     {
@@ -1726,6 +1776,13 @@
     },
     {
       "kernel": "v6e.update_kv_cache_dma",
+      "name": "prefetch-bounds[0]",
+      "status": "PROVED",
+      "detail": "1 reads",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.update_kv_cache_dma",
       "name": "parallel-race[kv_out]",
       "status": "N/A",
       "detail": "no parallel dims",
@@ -1742,7 +1799,7 @@
       "kernel": "v6e.update_kv_cache_dma",
       "name": "write-at-end[kv_out]",
       "status": "PROVED",
-      "detail": "explicit HBM DMA write (memory_space=any)",
+      "detail": "live explicit HBM DMA write (memory_space=any)",
       "cex": null
     },
     {
@@ -1777,7 +1834,7 @@
       "kernel": "v6e.update_kv_cache_dma",
       "name": "dma-bounds",
       "status": "PROVED",
-      "detail": "6 static DMA slice bounds verified",
+      "detail": "8 static+dynamic DMA slice bounds verified",
       "cex": null
     },
     {
@@ -1963,6 +2020,41 @@
       "cex": null
     },
     {
+      "kernel": "v6e.exp2_online_softmax",
+      "name": "C:step@init[0, 1, 3, 0]",
+      "status": "PROVED",
+      "detail": "max + l' + acc' (exp2, unnorm) proved across all rows/cols and 128 lanes",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.exp2_online_softmax",
+      "name": "C:step[0, 1, 3, 1]",
+      "status": "PROVED",
+      "detail": "max + l' + acc' (exp2, unnorm) proved across all rows/cols and 128 lanes",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.exp2_online_softmax",
+      "name": "C:step@final[0, 1, 3, 3]",
+      "status": "PROVED",
+      "detail": "max + l' + acc' (exp2, unnorm) proved across all rows/cols and 128 lanes",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.exp2_online_softmax",
+      "name": "C:score[t=0]",
+      "status": "PROVED",
+      "detail": "cut == scale*QK^T + mask on every grid point reaching it",
+      "cex": null
+    },
+    {
+      "kernel": "v6e.exp2_online_softmax",
+      "name": "C:skip-sound",
+      "status": "PROVED",
+      "detail": "skipped tiles contain no kept (row, col)",
+      "cex": null
+    },
+    {
       "kernel": "v6e.vmem_overflow_guard",
       "name": "in-bounds[x]",
       "status": "PROVED",
@@ -2145,14 +2237,19 @@
           128
         ]
       ],
-      "eps_abs": 0.008482973162418011,
+      "implicit_mxu_bf16": [],
+      "eps_abs": 0.008462820663360342,
+      "mask_abs_err": 0.0,
       "spec_tol": 0.01,
       "terms": {
         "score_abs": 0.00012207077452446513,
-        "rho_p": 0.00025381994105997,
-        "rho_l": 0.0003148128271769193,
-        "rho_w": 0.0044773436302515,
-        "o_before_cast": 0.004558914901085646
+        "s_comp_abs": 16.000122070774523,
+        "rho_p": 0.00025381994117371456,
+        "eta_p": 2.3509096660536995e-38,
+        "rho_l": 0.00031481282729067074,
+        "rho_w": 0.004477590375727629,
+        "u_div": 3.0525006811804425e-07,
+        "o_before_cast": 0.004538840816421197
       }
     },
     {
@@ -2164,31 +2261,51 @@
           128
         ]
       ],
-      "eps_abs": 0.004511020961782097,
+      "implicit_mxu_bf16": [],
+      "eps_abs": 0.004512389443242995,
+      "mask_abs_err": 7.97265829153061e-21,
       "spec_tol": 0.01,
       "terms": {
         "score_abs": 0.00012207077452446513,
-        "rho_p": 0.00025381994105997,
-        "rho_ab": 9.615973127745162e-06,
-        "rho_wt": 0.00029330772703989934
+        "s_comp_abs": 16.000122070774523,
+        "rho_p": 0.00025381994117371456,
+        "eta_p": 2.3509096660536995e-38,
+        "rho_ab": 9.615973241434172e-06,
+        "rho_wt": 0.00030161692434293026,
+        "rho_U": 0.00030167654696547526,
+        "rho_L": 0.00030161692434293026,
+        "e_U_add": 1.5046601287487658e-34,
+        "e_L_add": 1.4444719061595946e-34,
+        "u_div": 3.0525006811804425e-07,
+        "o_before_cast": 0.0006037809240085865
       }
     },
     {
       "kernel": "v6e.ragged_mqa[requires_len>=256]",
       "requires": "|q|<=1/8, |k|,|v|<=1, T=4096 (16x256), d=128",
       "f32_to_bf16_casts": [],
-      "eps_abs": 0.0008573200255702849,
+      "implicit_mxu_bf16": [],
+      "eps_abs": 0.000866975701158756,
+      "mask_abs_err": 6.378126633224488e-20,
       "spec_tol": 0.001,
       "terms": {
-        "score_abs": 0.00012207077452446513,
-        "rho_p": 0.00025381994105997,
-        "rho_ab": 9.615973127745162e-06,
-        "rho_wt": 0.0004123171013904115
+        "score_abs": 0.00012302445611685653,
+        "s_comp_abs": 16.000123024456116,
+        "rho_p": 0.00025572826142989774,
+        "eta_p": 2.3509096660536995e-38,
+        "rho_ab": 9.615973355123186e-06,
+        "rho_wt": 0.0004331175929869007,
+        "rho_U": 0.0004331772234474964,
+        "rho_L": 0.0004331175929869007,
+        "e_U_add": 4.6712520794932056e-33,
+        "e_L_add": 4.623095194469658e-33,
+        "u_div": 3.0525006811804425e-07,
+        "o_before_cast": 0.000866975701158756
       }
     },
     {
       "kernel": "v6e.qk_norm_rope",
-      "requires": "|qkv|<=1, |w|<=1, rms>=1, hd=128",
+      "requires": "|qkv|<=1, |w|<=1, |cos_sin|<=1, rms>=1/2, hd=128",
       "f32_to_bf16_casts": [
         [
           128,
@@ -2199,18 +2316,26 @@
           256
         ]
       ],
-      "eps_abs": 0.007828536505085963,
-      "spec_tol": 0.02,
+      "implicit_mxu_bf16": [],
+      "eps_abs": 0.03137378719957033,
+      "mask_abs_err": 0.0,
+      "spec_tol": 0.04,
       "terms": {
-        "e_norm": 7.867843827193368e-06,
-        "e_rope": 1.5974106233488298e-05
+        "rho_denom": 3.03388797068891e-05,
+        "rho_rstd": 1.5327740408645877e-05,
+        "e_norm": 3.089390305791694e-05,
+        "e_cs": 0.00390625,
+        "e_rope": 0.015687507871945547,
+        "rsqrt_u": 1.578379230417715e-07
       }
     },
     {
       "kernel": "v6e.gmm[with_existing_out]",
       "requires": "|lhs|<=1, |rhs|<=1/16, K=256 (2x128), acc=f32",
       "f32_to_bf16_casts": [],
+      "implicit_mxu_bf16": [],
       "eps_abs": 0.00012207077452446513,
+      "mask_abs_err": 0.0,
       "spec_tol": 0.0002,
       "terms": {
         "tile_err": 6.055854649445879e-05,
@@ -2230,16 +2355,24 @@
           128
         ]
       ],
-      "eps_abs": 0.008357892882667075,
+      "implicit_mxu_bf16": [],
+      "eps_abs": 0.008354630284402465,
+      "lse_eps_abs": 0.00038149638071419866,
+      "mask_abs_err": 2.4221040012748886e-21,
       "spec_tol": 0.02,
       "terms": {
-        "score2_abs": 0.00017748677267950268,
-        "rho_p": 0.0002482395061249853,
-        "rho_ab": 2.129060592290949e-06,
-        "rho_U": 0.0041700717893562705,
-        "rho_L": 0.0002628557934220024,
-        "u_div": 2.2719777339080887e-07,
-        "o_before_cast": 0.0044343213150302395
+        "score2_abs": 0.0001764208340676563,
+        "s2_comp_abs": 23.083297076834068,
+        "rho_p": 0.0002467610706200613,
+        "eta_p": 2.3505535967889618e-38,
+        "rho_ab": 2.129060731588845e-06,
+        "rho_U": 0.004168408992404911,
+        "rho_L": 0.0002611389185045026,
+        "e_U_add": 8.443677522319214e-35,
+        "e_L_add": 7.221145855400919e-35,
+        "u_div": 3.0525006811804425e-07,
+        "o_before_cast": 0.0044310714117005105,
+        "lse_eps_abs": 0.00038149638071419866
       }
     }
   ],
@@ -2288,7 +2421,7 @@
       "kernel": "v6e.qk_norm_rope",
       "target": "v6e",
       "mosaic_name": "v6e_qk_norm_rope",
-      "vmem_bytes": 852480,
+      "vmem_bytes": 852992,
       "smem_bytes": 0,
       "vmem_capacity_bytes": 134217728,
       "scoped_vmem_bytes": 67108864,
@@ -2305,7 +2438,7 @@
         "tpu.vector_store": 2
       },
       "transform_funcs": 6,
-      "f32_to_bf16_truncs": 0
+      "f32_to_bf16_truncs": 2
     },
     {
       "kernel": "v6e.flash_attn[single-step]",
@@ -2328,7 +2461,7 @@
         "tpu.vector_store": 1
       },
       "transform_funcs": 4,
-      "f32_to_bf16_truncs": 0
+      "f32_to_bf16_truncs": 2
     },
     {
       "kernel": "v6e.flash_attn[causal,multi-block]",
@@ -2353,13 +2486,13 @@
         "scf.if": 3
       },
       "transform_funcs": 4,
-      "f32_to_bf16_truncs": 0
+      "f32_to_bf16_truncs": 1
     },
     {
       "kernel": "v6e.flash_attn[causal,odd_block_q=129]",
       "target": "v6e",
       "mosaic_name": "v6e_flash_attn_bq129",
-      "vmem_bytes": 461312,
+      "vmem_bytes": 479232,
       "smem_bytes": 0,
       "vmem_capacity_bytes": 134217728,
       "scoped_vmem_bytes": 67108864,
@@ -2378,7 +2511,7 @@
         "scf.if": 3
       },
       "transform_funcs": 4,
-      "f32_to_bf16_truncs": 0
+      "f32_to_bf16_truncs": 1
     },
     {
       "kernel": "v6e.flash_attn[causal,ab_oob]",
@@ -2403,7 +2536,7 @@
         "scf.if": 3
       },
       "transform_funcs": 5,
-      "f32_to_bf16_truncs": 0
+      "f32_to_bf16_truncs": 1
     },
     {
       "kernel": "v6e.ragged_mqa[requires_len>=256]",
@@ -2501,7 +2634,7 @@
       "kernel": "v6e.gmm[quant_midrun_reset]",
       "target": "v6e",
       "mosaic_name": "v6e_gmm_quant_midrun_reset",
-      "vmem_bytes": 459776,
+      "vmem_bytes": 466944,
       "smem_bytes": 64,
       "vmem_capacity_bytes": 134217728,
       "scoped_vmem_bytes": 67108864,
@@ -2561,7 +2694,7 @@
         "scf.if": 3
       },
       "transform_funcs": 5,
-      "f32_to_bf16_truncs": 0
+      "f32_to_bf16_truncs": 2
     },
     {
       "kernel": "v6e.vmem_overflow_guard",
@@ -2609,7 +2742,8 @@
   "calibration": {
     "exp_ue": 7.708591715504958e-06,
     "exp2_ue2": 2.2169345895351033e-07,
-    "div_u": 2.2719777339080887e-07,
+    "div_u": 3.0525006811804425e-07,
+    "rsqrt_u": 1.578379230417715e-07,
     "eta": 2.3509096660536995e-38,
     "source": "TPU-measured (results_v6e.json, TPU v6 lite)"
   }

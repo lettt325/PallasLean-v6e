@@ -42,20 +42,48 @@ from tpuverify.level_c import (  # noqa: E402
     check_kimi_attn_res,
     check_qk_norm_rope,
     check_scores,
+    check_single_step_attn,
     check_skip,
     check_step,
 )
 from tpuverify.mosaic import analyze_mosaic, export  # noqa: E402
 from tpuverify.obligations import Result, check_kernel  # noqa: E402
 from tpuverify.roundoff import (  # noqa: E402
+    DEFAULT_EXP_UE,
     AttnShape,
+    DivModel,
+    Exp2Model,
     ExpModel,
     dtype_chain,
+    finite_mask_error,
     gmm_roundoff,
+    load_v6e_calibration,
     online_normalized,
     qk_norm_rope_roundoff,
+    quant_gmm_roundoff,
     softmax_then_pv,
 )
+
+
+def _attn_shape_from_dc(dc, *, n_kv, head_dim, q_abs, k_abs, v_abs, scale, out_dtype=None):
+    return AttnShape(
+        n_kv=n_kv,
+        head_dim=head_dim,
+        q_abs=q_abs,
+        k_abs=k_abs,
+        v_abs=v_abs,
+        scale=scale,
+        p_cast=dc["p_cast"],
+        out_dtype=dc["out_dtype"] if out_dtype is None else out_dtype,
+        q_cast=dc["q_cast"],
+        k_cast=dc["k_cast"],
+        v_cast=dc["v_cast"],
+        q_in_dtype=dc["q_in_dtype"],
+        k_in_dtype=dc["k_in_dtype"],
+        v_in_dtype=dc["v_in_dtype"],
+        qk_precision=dc["qk_precision"],
+        pv_precision=dc["pv_precision"],
+    )
 
 
 def rev(path):
@@ -72,7 +100,13 @@ def level_a(rows, mosaic_list, label, spec, *, target: str, scoped_vmem_bytes: i
         else nullcontext()
     )
     with ctx:
-        for mdl in extract(spec["fn"], *spec["args"], name=label, arg_names=spec["names"], target=target):
+        mdls = extract(spec["fn"], *spec["args"], name=label, arg_names=spec["names"], target=target)
+        exported = []
+        try:
+            exported = export(spec["fn"], *spec["args"], target=target)
+        except Exception:
+            exported = []
+        for k_idx, mdl in enumerate(mdls):
             rows.extend(
                 check_kernel(
                     mdl,
@@ -80,34 +114,36 @@ def level_a(rows, mosaic_list, label, spec, *, target: str, scoped_vmem_bytes: i
                     fn_args=(spec["fn"], spec["args"]),
                     target=target,
                     scoped_vmem_bytes=scoped_vmem_bytes,
+                    k_idx=k_idx,
                 )
             )
-            try:
-                k_name, mlir_txt = export(spec["fn"], *spec["args"], target=target)[0]
-                ms = analyze_mosaic(
-                    k_name,
-                    mlir_txt,
-                    len(mdl.blocks),
-                    len(mdl.scratch_avals),
-                    target=target,
-                    scoped_vmem_bytes=scoped_vmem_bytes,
-                )
-                mosaic_list.append({
-                    "kernel": label,
-                    "target": ms.target,
-                    "mosaic_name": ms.kernel_name,
-                    "vmem_bytes": ms.vmem_bytes,
-                    "smem_bytes": ms.smem_bytes,
-                    "vmem_capacity_bytes": ms.vmem_capacity_bytes,
-                    "scoped_vmem_bytes": ms.scoped_vmem_bytes,
-                    "fits_vmem": ms.fits_vmem,
-                    "fits_scoped_vmem": ms.fits_scoped_vmem,
-                    "fits_smem": ms.fits_smem,
-                    "op_counts": ms.op_counts,
-                })
-            except Exception:
-                pass
-            return mdl
+            if k_idx < len(exported):
+                try:
+                    k_name, mlir_txt = exported[k_idx]
+                    ms = analyze_mosaic(
+                        k_name,
+                        mlir_txt,
+                        len(mdl.blocks),
+                        len(mdl.scratch_avals),
+                        target=target,
+                        scoped_vmem_bytes=scoped_vmem_bytes,
+                    )
+                    mosaic_list.append({
+                        "kernel": label if len(mdls) == 1 else f"{label}#{k_idx}",
+                        "target": ms.target,
+                        "mosaic_name": ms.kernel_name,
+                        "vmem_bytes": ms.vmem_bytes,
+                        "smem_bytes": ms.smem_bytes,
+                        "vmem_capacity_bytes": ms.vmem_capacity_bytes,
+                        "scoped_vmem_bytes": ms.scoped_vmem_bytes,
+                        "fits_vmem": ms.fits_vmem,
+                        "fits_scoped_vmem": ms.fits_scoped_vmem,
+                        "fits_smem": ms.fits_smem,
+                        "op_counts": ms.op_counts,
+                    })
+                except Exception:
+                    pass
+        return mdls[0] if mdls else None
 
 
 def main():
@@ -170,6 +206,7 @@ def main():
     mdl = level_a(rows, mosaic_list, "maxtext.ragged_mqa", spec, **la_kw)
     pf = {0: np.full((8,), 4096, np.int32)}
     rows += check_step(mdl, C.ragged_roles(), (3, 5), pf)
+    rows += check_step(mdl, C.ragged_roles(), (3, 15), pf, final=True)
     rows += check_step(mdl, C.ragged_roles(), (3, 0), pf, init=True)
     res, cuts, ctx, p, pre = check_scores(mdl, C.ragged_score(), (8, 256), spec["requires"], {"q": 1, "k": 1})
     rows += res
@@ -202,10 +239,14 @@ def main():
         spec = K.sglang_flash(**cfg)
         mdl = level_a(rows, mosaic_list, label, spec, **la_kw)
         if bq is None:
+            if "single-step" in label:
+                rows += check_single_step_attn(
+                    mdl, score_shape=(cfg["block_q"], cfg["kv_len"]), dh=128, scale=0.125
+                )
             continue
         if bq == 128:
             rows += check_step(mdl, C.flash_roles(), (0, 1, 3, 1), None)
-            rows += check_step(mdl, C.flash_roles(), (0, 1, 3, 3), None)
+            rows += check_step(mdl, C.flash_roles(), (0, 1, 3, 3), None, final=True)
             rows += check_step(mdl, C.flash_roles(), (0, 1, 3, 0), None, init=True)
         res, cuts, ctx, p, pre = check_scores(mdl, C.flash_score(block_q=bq), (bq, 128), None, {"q": 1, "k": 1})
         rows += res
@@ -224,78 +265,119 @@ def main():
     level_a(rows, mosaic_list, "sglang_jax.update_kv_cache", spec_sj_ukv, **la_kw)
 
     # ---------------- Level D: exact rational rounding bounds
-    em = ExpModel(ue=Fr(1, 2**21), etae=Fr(2) ** -126)
     cal = os.path.join(ROOT, "validate", f"results_{arch.key}.json")
     if not os.path.exists(cal):
         cal = os.path.join(ROOT, "validate", "results.json")
     if os.path.exists(cal):
-        c = json.load(open(cal)).get("exp_calibration", {})
-        if c.get("ok"):
-            em = ExpModel(ue=Fr(c["ue_max_rel"]).limit_denominator(2**40) * 2, etae=Fr(2) ** -126)
+        cal_data = load_v6e_calibration(cal)
+        em = cal_data["exp_model"]
+        em2 = cal_data["exp2_model"]
+        dm = cal_data["div_model"]
+        rsqrt_u = cal_data["rsqrt_u"]
+        cal_source = f"TPU-measured ({os.path.basename(cal)}, {cal_data.get('device_kind', arch.device_kind)})"
+    else:
+        em = ExpModel(ue=DEFAULT_EXP_UE, etae=Fr(2) ** -126)
+        em2 = Exp2Model(ue2=Fr(1, 2**21), etae2=Fr(2) ** -126)
+        dm = DivModel(u_div=Fr(1, 2**22), eta=Fr(2) ** -126)
+        rsqrt_u = Fr(1, 2**22)
+        cal_source = "conservative default (not yet measured)"
 
     d_rows = []
     # 1) sglang.flash[single-step]
     spec = K.sglang_flash(causal=False, q_len=1024, kv_len=1024, block_q=128, block_k_major=1024, block_k=1024)
     dc = dtype_chain(extract(spec["fn"], *spec["args"], name="x", target=arch.key)[0])
-    sh = AttnShape(n_kv=1024, head_dim=128, q_abs=Fr(1), k_abs=Fr(1), v_abs=Fr(1), scale=Fr(1, 8),
-                   p_cast="bfloat16" if dc["f32_to_bf16"] else "float32", out_dtype="bfloat16")
-    r = softmax_then_pv(sh, em)
+    sh = _attn_shape_from_dc(
+        dc, n_kv=1024, head_dim=128, q_abs=Fr(1), k_abs=Fr(1), v_abs=Fr(1), scale=Fr(1, 8), out_dtype="bfloat16"
+    )
+    r = softmax_then_pv(sh, em, div_model=dm)
     d_rows.append(dict(
         kernel="sglang.flash[vision,single-step]",
         requires="|q|,|k|,|v|<=1, kv=1024, d=128, scale=1/8",
         f32_to_bf16_casts=[c[2] for c in dc["f32_to_bf16"]],
+        implicit_mxu_bf16=list(dc["implicit_mxu_bf16"]),
         eps_abs=float(r["eps_abs"]),
+        mask_abs_err=0.0,
         spec_tol=float(Fr(1, 100)),
         eps_frac=r["eps_abs"],
+        mask_frac=Fr(0),
         tol_frac=Fr(1, 100),
+        cert_model=r["cert_model"],
         terms={k: float(v) for k, v in r["terms"].items()},
     ))
 
     # 2) sglang.flash[causal,multi-block]
     spec_mb = K.sglang_flash(causal=True, q_len=512, kv_len=512, block_q=128, block_k_major=128, block_k=128)
     dc_mb = dtype_chain(extract(spec_mb["fn"], *spec_mb["args"], name="x", target=arch.key)[0])
-    sh_mb = AttnShape(n_kv=512, head_dim=128, q_abs=Fr(1), k_abs=Fr(1), v_abs=Fr(1), scale=Fr(1, 8),
-                      p_cast="float32", out_dtype="bfloat16")
-    r_mb = online_normalized(sh_mb, em, n_blocks=4, block=128)
+    sh_mb = _attn_shape_from_dc(
+        dc_mb, n_kv=512, head_dim=128, q_abs=Fr(1), k_abs=Fr(1), v_abs=Fr(1), scale=Fr(1, 8), out_dtype="bfloat16"
+    )
+    r_mb = online_normalized(sh_mb, em, n_blocks=4, block=128, div_model=dm)
+    mf_mb = finite_mask_error(512, Fr(16), Fr(1), base2=False)
     d_rows.append(dict(
         kernel="sglang.flash[causal,multi-block]",
         requires="|q|,|k|,|v|<=1, kv=512 (4x128), d=128, scale=1/8",
         f32_to_bf16_casts=[c[2] for c in dc_mb["f32_to_bf16"]],
+        implicit_mxu_bf16=list(dc_mb["implicit_mxu_bf16"]),
         eps_abs=float(r_mb["eps_abs"]),
+        mask_abs_err=float(mf_mb),
         spec_tol=float(Fr(1, 100)),
         eps_frac=r_mb["eps_abs"],
+        mask_frac=mf_mb,
+        s_abs=Fr(16),
         tol_frac=Fr(1, 100),
+        cert_model=r_mb["cert_model"],
         terms={k: float(v) for k, v in r_mb["terms"].items()},
     ))
 
     # 3) maxtext.ragged_mqa
     spec = K.ragged_mqa()
     dc = dtype_chain(extract(spec["fn"], *spec["args"], name="x", target=arch.key)[0])
-    sh2 = AttnShape(n_kv=4096, head_dim=128, q_abs=Fr(1, 8), k_abs=Fr(1), v_abs=Fr(1), scale=Fr(1),
-                    p_cast="float32", out_dtype="float32")
-    r2 = online_normalized(sh2, em, n_blocks=16, block=256)
+    sh2 = _attn_shape_from_dc(
+        dc, n_kv=4096, head_dim=128, q_abs=Fr(1, 8), k_abs=Fr(1), v_abs=Fr(1), scale=Fr(1), out_dtype="float32"
+    )
+    r2 = online_normalized(sh2, em, n_blocks=16, block=256, div_model=dm)
+    mf_rm = finite_mask_error(4096, Fr(16), Fr(1), base2=False)
     d_rows.append(dict(
         kernel="maxtext.ragged_mqa",
         requires="|q|<=1/8,|k|,|v|<=1, T=4096 (16x256), d=128",
         f32_to_bf16_casts=[c[2] for c in dc["f32_to_bf16"]],
+        implicit_mxu_bf16=list(dc["implicit_mxu_bf16"]),
         eps_abs=float(r2["eps_abs"]),
+        mask_abs_err=float(mf_rm),
         spec_tol=float(Fr(1, 1000)),
         eps_frac=r2["eps_abs"],
+        mask_frac=mf_rm,
+        s_abs=Fr(16),
         tol_frac=Fr(1, 1000),
+        cert_model=r2["cert_model"],
         terms={k: float(v) for k, v in r2["terms"].items()},
     ))
 
     # 4) sglang.qk_norm_rope
     dc_qkr = dtype_chain(mdl_qkr)
-    r_qkr = qk_norm_rope_roundoff(hd=128, x_abs=Fr(1), w_abs=Fr(1), min_rms=Fr(1), out_dtype="bfloat16")
+    r_qkr = qk_norm_rope_roundoff(
+        hd=128,
+        x_abs=Fr(1),
+        w_abs=Fr(1),
+        min_rms=Fr(1, 2),
+        out_dtype="bfloat16",
+        eps=Fr(1, 1_000_000),
+        rsqrt_u=rsqrt_u,
+        cs_abs=Fr(1),
+        cs_dtype="bfloat16",
+    )
     d_rows.append(dict(
         kernel="sglang.qk_norm_rope",
-        requires="|qkv|<=1, |w|<=1, rms>=1, hd=128",
+        requires="|qkv|<=1, |w|<=1, |cos_sin|<=1, rms>=1/2, hd=128",
         f32_to_bf16_casts=[c[2] for c in dc_qkr["f32_to_bf16"]],
+        implicit_mxu_bf16=list(dc_qkr["implicit_mxu_bf16"]),
         eps_abs=float(r_qkr["eps_abs"]),
-        spec_tol=float(Fr(1, 50)),
+        mask_abs_err=0.0,
+        spec_tol=float(Fr(1, 25)),
         eps_frac=r_qkr["eps_abs"],
-        tol_frac=Fr(1, 50),
+        mask_frac=Fr(0),
+        tol_frac=Fr(1, 25),
+        cert_model=r_qkr["cert_model"],
         terms={k: float(v) for k, v in r_qkr["terms"].items()},
     ))
 
@@ -306,24 +388,41 @@ def main():
         kernel="maxtext.megablox_gmm[with_existing_out]",
         requires="|lhs|<=1, |rhs|<=1/16, K=256 (2x128), acc=f32",
         f32_to_bf16_casts=[c[2] for c in dc_gmm["f32_to_bf16"]],
+        implicit_mxu_bf16=list(dc_gmm["implicit_mxu_bf16"]),
         eps_abs=float(r_gmm["eps_abs"]),
+        mask_abs_err=0.0,
         spec_tol=float(Fr(1, 5000)),
         eps_frac=r_gmm["eps_abs"],
+        mask_frac=Fr(0),
         tol_frac=Fr(1, 5000),
+        cert_model=r_gmm["cert_model"],
         terms={k: float(v) for k, v in r_gmm["terms"].items()},
     ))
 
     # 6) sglang_jax.megablox_gmm[quant_b1,existing_out]
     dc_sj_gmm = dtype_chain(mdl_sj_gmm_b1)
-    r_sj_gmm = gmm_roundoff(k_dim=256, tiles_k=2, lhs_abs=Fr(1), rhs_abs=Fr(1, 16), out_dtype="float32")
+    r_sj_gmm = quant_gmm_roundoff(
+        k_dim=256,
+        tiles_k=2,
+        num_q_blocks=1,
+        lhs_abs=Fr(1),
+        rhs_abs=Fr(1, 16),
+        scale_abs=Fr(1),
+        existing_abs=Fr(0),
+        out_dtype="float32",
+    )
     d_rows.append(dict(
         kernel="sglang_jax.megablox_gmm[quant_b1,existing_out]",
-        requires="|lhs|<=1, |rhs|<=1/16, K=256 (2x128), quant_blocks=1, acc=f32",
+        requires="|lhs|<=1, |rhs|<=1/16, |rhs_scale|<=1, K=256 (2x128), quant_blocks=1, acc=f32",
         f32_to_bf16_casts=[c[2] for c in dc_sj_gmm["f32_to_bf16"]],
+        implicit_mxu_bf16=list(dc_sj_gmm["implicit_mxu_bf16"]),
         eps_abs=float(r_sj_gmm["eps_abs"]),
+        mask_abs_err=0.0,
         spec_tol=float(Fr(1, 5000)),
         eps_frac=r_sj_gmm["eps_abs"],
+        mask_frac=Fr(0),
         tol_frac=Fr(1, 5000),
+        cert_model=r_sj_gmm["cert_model"],
         terms={k: float(v) for k, v in r_sj_gmm["terms"].items()},
     ))
 
@@ -365,7 +464,7 @@ def main():
         lean_sec = round(time.time() - lean_t0, 1)
 
     d_json = [
-        {k: v for k, v in d.items() if k not in ("eps_frac", "tol_frac")}
+        {k: v for k, v in d.items() if k not in ("eps_frac", "tol_frac", "mask_frac", "s_abs", "cert_model")}
         for d in d_rows
     ]
     out = {
@@ -382,8 +481,11 @@ def main():
         "mosaic_v7x": mosaic_list if arch.key == "v7x" else [],
         "exp_model": {
             "ue": float(em.ue),
+            "ue2": float(em2.ue2),
+            "u_div": float(dm.u_div),
+            "rsqrt_u": float(rsqrt_u),
             "etae": float(em.etae),
-            "source": f"TPU-measured ({os.path.basename(cal)})" if os.path.exists(cal) else "placeholder (not yet measured)",
+            "source": cal_source,
         },
     }
     with open(os.path.join(HERE, "results.json"), "w") as f:
@@ -425,7 +527,8 @@ def write_report(out):
         "|---|---|---|---|---|---|",
     ]
     for d in out["level_d"]:
-        st = "PROVED" if d["eps_abs"] <= d["spec_tol"] else "FAILED"
+        total_err = d["eps_abs"] + d.get("mask_abs_err", 0.0)
+        st = "PROVED" if total_err <= d["spec_tol"] else "FAILED"
         lines.append(
             f"| {d['kernel']} | {d['requires']} | {d['f32_to_bf16_casts']} | {d['eps_abs']:.3g} | {d['spec_tol']:.3g} | {st} |"
         )

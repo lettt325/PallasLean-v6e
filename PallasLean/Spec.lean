@@ -27,6 +27,7 @@ namespace PallasLean
 structure TPUArch where
   name : String
   generation : ℕ
+  tensorCoresPerChip : ℕ := 1
   numSublanes : ℕ := 8
   numLanes : ℕ := 128
   mxuColumnSize : ℕ := 256
@@ -35,14 +36,20 @@ structure TPUArch where
   vmemCapacityBytes : ℕ
   scopedVmemCapacityBytes : ℕ
   smemCapacityBytes : ℕ := 1048576
+  /-- HBM capacity **per TensorCore** in bytes (multiply by `tensorCoresPerChip` for per-chip HBM). -/
   hbmCapacityBytes : ℕ
 
+/-- Total HBM capacity per physical chip (`tensorCoresPerChip * hbmCapacityBytes`). -/
+def chipHbmCapacityBytes (arch : TPUArch) : ℕ :=
+  arch.tensorCoresPerChip * arch.hbmCapacityBytes
+
 /-- Canonical **TPU v6e (Trillium)** per-TensorCore hardware configuration (`ChipVersion.TPU_V6E`).
-TPU v6e provides 128 MiB physical VMEM (64 MiB default XLA scoped VMEM limit),
-1 MiB SMEM, dual 256×256 MXUs, and 0 dedicated accumulator registers. -/
+TPU v6e has 1 TensorCore/chip, 128 MiB physical VMEM (64 MiB default XLA scoped VMEM limit),
+1 MiB SMEM, dual 256×256 MXUs, 0 dedicated accumulator registers, and 32 GB (34.4e9 B) HBM per chip. -/
 def v6e : TPUArch := {
   name := "TPU v6e"
   generation := 6
+  tensorCoresPerChip := 1
   numSublanes := 8
   numLanes := 128
   mxuColumnSize := 256
@@ -51,13 +58,16 @@ def v6e : TPUArch := {
   vmemCapacityBytes := 134217728       -- 128 MiB physical VMEM per TensorCore
   scopedVmemCapacityBytes := 67108864  -- 64 MiB default XLA scoped VMEM limit
   smemCapacityBytes := 1048576         -- 1 MiB SMEM per TensorCore
-  hbmCapacityBytes := 34400000000      -- 32 GiB HBM2e
+  hbmCapacityBytes := 34400000000      -- ~32 GiB HBM per TensorCore (= per chip)
 }
 
-/-- Canonical **TPU v7x (`TPU7x`)** per-TensorCore hardware configuration as a `TPUArch`. -/
+/-- Canonical **TPU v7x (Ironwood, `TPU7x`)** per-TensorCore hardware configuration as a `TPUArch`.
+TPU v7x has 2 independent TensorCores/chip, 64 MiB VMEM per TensorCore, 1 MiB SMEM per TensorCore,
+128 accumulators, and **96 GiB (103 GB) HBM per TensorCore = 192 GiB (206 GB) HBM per chip**. -/
 def v7xArch : TPUArch := {
   name := "TPU7x"
   generation := 7
+  tensorCoresPerChip := 2
   numSublanes := 8
   numLanes := 128
   mxuColumnSize := 256
@@ -66,8 +76,12 @@ def v7xArch : TPUArch := {
   vmemCapacityBytes := 67108864        -- 64 MiB per TensorCore
   scopedVmemCapacityBytes := 67108864  -- 64 MiB scoped VMEM limit
   smemCapacityBytes := 1048576         -- 1 MiB per TensorCore
-  hbmCapacityBytes := 103000000000     -- 96 GiB HBM
+  hbmCapacityBytes := 103000000000     -- 96 GiB (103 GB) per TensorCore; 192 GiB (206 GB) per chip
 }
+
+theorem v6e_chip_hbm : chipHbmCapacityBytes v6e = 34400000000 := by decide
+
+theorem v7xArch_chip_hbm : chipHbmCapacityBytes v7xArch = 206000000000 := by decide
 
 /-- Check whether a kernel's VMEM and SMEM footprint fits within the physical memory
 capacity of one TensorCore on `arch`. -/
@@ -112,6 +126,7 @@ theorem fitsV6eMemory_of_scoped {limit v s : ℕ}
 /-- **TPU v7x (`TPU7x`) per-TensorCore hardware architecture parameters**
 (legacy structure retained for backward compatibility). -/
 structure TPUv7xArch where
+  tensorCoresPerChip : ℕ := 2
   numSublanes : ℕ := 8
   numLanes : ℕ := 128
   mxuColumnSize : ℕ := 256
@@ -119,10 +134,15 @@ structure TPUv7xArch where
   numAccumulators : ℕ := 128
   vmemCapacityBytes : ℕ := 67108864   -- 64 MiB per TensorCore
   smemCapacityBytes : ℕ := 1048576    -- 1 MiB per TensorCore
+  /-- Per-TensorCore HBM (96 GiB / 103 GB); per-chip HBM is `2 * 103 GB = 206 GB` (192 GiB). -/
   hbmCapacityBytes : ℕ := 103000000000
 
 /-- Canonical TPU v7x TensorCore configuration (legacy definition). -/
 def v7x : TPUv7xArch := {}
+
+/-- Per-chip HBM capacity for legacy `TPUv7xArch` (`206 GB` / 192 GiB). -/
+def TPUv7xArch.chipHbmCapacityBytes (arch : TPUv7xArch) : ℕ :=
+  arch.tensorCoresPerChip * arch.hbmCapacityBytes
 
 /-- Check whether a kernel's VMEM and SMEM footprint fits on one TPU v7x TensorCore. -/
 def fitsV7xMemory (vmemBytes smemBytes : ℕ) : Prop :=

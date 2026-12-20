@@ -4,7 +4,8 @@ import Mathlib
 # Fused QK RMSNorm + NeoX RoPE Formal Theory (`sglang.qk_norm_rope`)
 
 Formalizes the algebraic properties of the fused QK RMSNorm + NeoX rotary
-position embedding kernel (`sglang_tpu/qk_norm_rope.py`) on TPU v7x:
+position embedding kernel (`sglang_tpu/qk_norm_rope.py` / `v6e.qk_norm_rope`)
+on TPU v6e (Trillium) and TPU v7x:
 
 1. **RoPE 2D Pair Isometry (`ropePair_norm_sq`)**: each rotated channel pair
    `(x₁ cos θ - x₂ sin θ, x₂ cos θ + x₁ sin θ)` preserves Euclidean norm under
@@ -63,6 +64,57 @@ theorem rmsNormElem_scale_pos (c xi ms wi : ℝ) (hc : 0 < c) (hms : 0 < ms) :
   have h1 : Real.sqrt ms ≠ 0 := (Real.sqrt_pos.mpr hms).ne'
   have h2 : c ≠ 0 := hc.ne'
   field_simp
+
+/-- Regularized RMSNorm denominator is strictly positive whenever `ms ≥ 0` and `eps > 0`. -/
+theorem rmsNormElem_denom_pos {ms eps : ℝ} (hms : 0 ≤ ms) (heps : 0 < eps) :
+    0 < Real.sqrt (ms + eps) :=
+  Real.sqrt_pos.mpr (by linarith)
+
+/-- Regularized RMSNorm element magnitude bound under `min_rms² ≤ ms` and `eps ≥ 0`. -/
+theorem rmsNormElem_abs_le {xi ms eps wi x_abs w_abs min_rms : ℝ}
+    (hx : |xi| ≤ x_abs) (hw : |wi| ≤ w_abs)
+    (hmin : 0 < min_rms) (hms : min_rms ^ 2 ≤ ms) (heps : 0 ≤ eps) :
+    |rmsNormElem xi ms eps wi| ≤ (x_abs / min_rms) * w_abs := by
+  unfold rmsNormElem
+  have hx0 : 0 ≤ x_abs := (abs_nonneg _).trans hx
+  have hsqrt_ge : min_rms ≤ Real.sqrt (ms + eps) := by
+    calc min_rms = Real.sqrt (min_rms ^ 2) := (Real.sqrt_sq hmin.le).symm
+      _ ≤ Real.sqrt (ms + eps) := Real.sqrt_le_sqrt (by linarith)
+  have hsqrt_pos : 0 < Real.sqrt (ms + eps) := lt_of_lt_of_le hmin hsqrt_ge
+  have hinv_le : 1 / Real.sqrt (ms + eps) ≤ 1 / min_rms :=
+    one_div_le_one_div_of_le hmin hsqrt_ge
+  rw [abs_mul, abs_mul, abs_of_pos (one_div_pos.mpr hsqrt_pos)]
+  calc |xi| * (1 / Real.sqrt (ms + eps)) * |wi|
+      ≤ x_abs * (1 / min_rms) * w_abs := by
+        apply mul_le_mul _ hw (abs_nonneg _) (mul_nonneg hx0 (one_div_nonneg.mpr hmin.le))
+        exact mul_le_mul hx hinv_le (one_div_nonneg.mpr hsqrt_pos.le) hx0
+    _ = (x_abs / min_rms) * w_abs := by ring
+
+/-- **Regularized RMSNorm scale covariance**: scaling `x` by `c > 0` and `eps` by `c²`
+preserves `rmsNormElem` identically for any `eps ≥ 0`. -/
+theorem rmsNormElem_scale_pos_reg {c xi ms eps wi : ℝ} (hc : 0 < c)
+    (hms : 0 ≤ ms) (heps : 0 ≤ eps) (hpos : 0 < ms + eps) :
+    rmsNormElem (c * xi) (c ^ 2 * ms) (c ^ 2 * eps) wi = rmsNormElem xi ms eps wi := by
+  unfold rmsNormElem
+  have : c ^ 2 * ms + c ^ 2 * eps = c ^ 2 * (ms + eps) := by ring
+  rw [this, Real.sqrt_mul (sq_nonneg c), Real.sqrt_sq hc.le]
+  have h1 : Real.sqrt (ms + eps) ≠ 0 := (Real.sqrt_pos.mpr hpos).ne'
+  have h2 : c ≠ 0 := hc.ne'
+  field_simp
+
+/-- **Deviation between regularized (`eps > 0`) and unregularized (`eps = 0`) RMSNorm.** -/
+theorem rmsNormElem_eps_diff_le {xi ms eps wi : ℝ} (hms : 0 < ms) (heps : 0 ≤ eps) :
+    |rmsNormElem xi ms eps wi - rmsNormElem xi ms 0 wi| ≤
+      |xi| * |wi| * (1 / Real.sqrt ms - 1 / Real.sqrt (ms + eps)) := by
+  unfold rmsNormElem
+  simp only [add_zero]
+  have hsqrt_le : Real.sqrt ms ≤ Real.sqrt (ms + eps) := Real.sqrt_le_sqrt (by linarith)
+  have hdiff_nn : 0 ≤ 1 / Real.sqrt ms - 1 / Real.sqrt (ms + eps) := by
+    have := one_div_le_one_div_of_le (Real.sqrt_pos.mpr hms) hsqrt_le
+    linarith
+  have heq : xi * (1 / Real.sqrt (ms + eps)) * wi - xi * (1 / Real.sqrt ms) * wi =
+      -(xi * wi * (1 / Real.sqrt ms - 1 / Real.sqrt (ms + eps))) := by ring
+  rw [heq, abs_neg, abs_mul, abs_mul, abs_of_nonneg hdiff_nn]
 
 /-- **QKV `V`-slice isolation.** In `sglang.qk_norm_rope`, the input `BlockSpec`
 loads columns `col < q_size + kv_size`, so no column in the `V` range

@@ -15,7 +15,7 @@ GPU kernel 验证（TensorLean）主要面对**细粒度线程交错**问题：�
 **TPU v7x（`ChipVersion.TPU_7X`）** 的 TensorCore 是**单线程 VLIW 引擎**，驱动以下硬件资源：
 * 双 **$256 \times 256$ MXU**（矩阵乘单元，将 `bf16` / `fp8` 累加到 128 路 `f32` 累加器）；
 * **$8 \times 128$（sublane $\times$ lane）VPU**（向量处理单元）与 **EUP**（初等函数单元，执行 `exp` / `rsqrt`）；
-* **64 MiB VMEM**（向量片上缓存）与 **1 MiB SMEM**（标量片上缓存），通过异步 **DMA 流水线**与 **103 GB HBM** 交互。
+* **64 MiB VMEM**（向量片上缓存）与 **1 MiB SMEM**（标量片上缓存），通过异步 **DMA 流水线**与 **96 GiB/TensorCore（192 GiB / 2-TC 芯片，约 103 GB/TC、206 GB/芯片）HBM** 交互。
 
 生产级 TPU v7x Pallas kernel 的失效模式与 GPU 截然不同，常规单元测试很难覆盖：
 
@@ -24,7 +24,7 @@ GPU kernel 验证（TensorLean）主要面对**细粒度线程交错**问题：�
 | **目标 IR** | 编译后的 PTX 汇编（`mma.sync`、`cp.async`、`bar.sync`） | Trace 得到的 `pallas_call` Jaxpr + 下沉后的 **TPU v7x Mosaic MLIR**（`#tpu.core_type<tc>`、`tpu.matmul`、`vector.contract`、`@transform_k`） |
 | **内存模型与隐式状态风险** | 跨 warp 的弱序共享/全局内存，需要 happens-before 图 | **Pallas 输出缓冲不重载规则**：块索引变化时，Pallas 不会从 HBM 将输出块加载回 VMEM，仅在索引切换或网格结束时将 VMEM 刷回 HBM（`PallasLean/Pipeline.lean`）。非连续重访输出块，或在首次写入前读取 `out[...]`，会静默泄露**前一个 tile 残留在 VMEM 中的旧数据** |
 | **并发模型** | CTA 内 warp 分工（`mbarrier`） | 跨 TensorCore 的 `parallel` 网格维度 + 核内 DMA 双缓冲（`pltpu.make_async_copy` 信号量） |
-| **Sublane / Tile 几何约束** | 32 线程 warp shuffle 与 swizzle 共享内存 | **$8 \times 128$ VREG sublane/lane 几何约束**：因果块跳过条件 `(r+1)*bq - 1 > c*bk` 仅在块大小为 8 的倍数（`8 ∣ bq` 且 `8 ∣ bk`）时成立（`PallasLean/CausalSkip.lean`） |
+| **Sublane / Tile 几何约束** | 32 线程 warp shuffle 与 swizzle 共享内存 | **$8 \times 128$ VREG sublane/lane 几何约束**：因果块跳过条件 `(r+1)*bq - 1 > c*bk` 充要条件为 `gcd(bq, bk) > 1`（当 `8 ∣ bq` 且 `8 ∣ bk` 时必然满足）（`PallasLean/CausalSkip.lean`） |
 | **浮点算术模型** | IEEE 非规格化数或 FTZ；未公开的 Tensor Core 归约树 | **TPU v7x FTZ（非规格化数清零）**（$\eta = 2^{-126}$）+ 256 路 MXU 与 128 路 VPU 归约树（`PallasLean/Rounding.lean` 中的 `STree.err_bound`）+ 有限掩码常量（`-0.7 * finfo(f32).max`，`PallasLean.mask_approx`） |
 
 ---
@@ -54,7 +54,7 @@ flowchart TD
 * [`PallasLean/Recurrence.lean`](PallasLean/Recurrence.lean)：交换半环线性递推 $f_{k+1} = a_k \otimes f_k \oplus b_k$、闭式不变量 `linRec_closed`、望远镜乘积 `prod_exp_telescope` 与 $(\max, +)$ 热带半环最大值递推 `runMax` / `le_runMax`。
 * [`PallasLean/OnlineSoftmax.lean`](PallasLean/OnlineSoftmax.lean)：任意分块边界与跳过谓词下的平移不变在线 Softmax（`osState_closed`、`online_softmax_exact`、`procSum_skip_sound`）、有限掩码误差界（`mask_approx`：$\left|\frac{A+a}{B+b} - \frac{A}{B}\right| \le \frac{2Vb}{B}$），以及 SGLang FlashAttention（`sglang_fa_step`）、MaxText Ragged MQA（`maxtext_ragged_step`、`recentre`）与 SGLang Kimi-K3 Attention Residual Decode（`kimi_attn_res_exact`）的单步恒等式。
 * [`PallasLean/Pipeline.lean`](PallasLean/Pipeline.lean)：Pallas TPU HBM $\leftrightarrow$ VMEM 输出缓冲流水线的操作语义（`St`、`step`、`run`、`final`），证明全覆写 kernel 等价于 last-write-wins scatter（`overwrite_is_scatter`）、连续累加正确性（`same_block_step`）以及非连续重访丢失历史累加值（`noncontiguous_accumulator_loses`）。
-* [`PallasLean/CausalSkip.lean`](PallasLean/CausalSkip.lean)：证明 `skip_sound`（当 `8 ∣ bq` 且 `8 ∣ bk` 时，`(r+1)*bq - 1 > c*bk` 跳过条件成立）与反例定理 `skip_unsound_odd_block_q`（`bq = 129, bk = 128` 会遗漏对角元素 $(128, 128)$）。
+* [`PallasLean/CausalSkip.lean`](PallasLean/CausalSkip.lean)：证明 `skip_sound`（当 `gcd(bq, bk) > 1` 时成立，且 `8 ∣ bq ∧ 8 ∣ bk` 为推论）与反例定理 `skip_unsound_odd_block_q`（`bq = 129, bk = 128` 会遗漏对角元素 $(128, 128)$）。
 * [`PallasLean/RoPERMSNorm.lean`](PallasLean/RoPERMSNorm.lean)：证明 NeoX RoPE 二维配对模长守恒（`ropePair_norm_sq`）、相对位置内积不变性（`ropePair_dot_rel`）、RMSNorm 正缩放不变性（`rmsNormElem_scale_pos`）以及 `V` 列 DMA 隔离性（`qkv_v_slice_disjoint`）。
 * [`PallasLean/GroupedMM.lean`](PallasLean/GroupedMM.lean)：证明 `gmmAcc_closed`（$(+, \times)$ 半环上的 $K$-tile 累加）、`gmm_partial_tile_two_groups`（`out` 初始化后，共享部分 $M$-tile 的两个 group 结果正确组合）以及 `gmm_uninit_vmem_leak`（未提供 `existing_out` 时，未覆盖行会泄露 VMEM 残留数据）。
 * [`PallasLean/Rounding.lean`](PallasLean/Rounding.lean)：TPU v7x FTZ 混合相对/绝对舍入模型 $|fl(x) - x| \le u|x| + \eta$、顺序无关二叉树求和界 `STree.err_bound`、`mul_err`、`exp_lipschitz`、硬件 EUP 指数模型 `ExpModel` 与三边 `triangle` 定理。
